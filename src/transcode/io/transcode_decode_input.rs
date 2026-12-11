@@ -962,9 +962,8 @@ where
     /// Returns seek errors from the wrapped input.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
-        let position = self.input.seek_to(position)?;
         self.eof_retry_pending = false;
-        Ok(position)
+        self.input.seek_to(position)
     }
 }
 
@@ -1126,8 +1125,8 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped seek errors, preserving the buffer when seeking
-    /// fails.
+    /// Propagates wrapped seek errors. A failed seek may invalidate the
+    /// wrapped buffer's position and discard its unread window.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)

@@ -278,7 +278,7 @@ fn test_eof_tail_successful_seek_starts_new_window() {
 }
 
 #[test]
-fn test_eof_tail_failed_seek_preserves_retry() {
+fn test_eof_tail_failed_seek_requires_position_recovery() {
     let mut input = TranscodeDecodeInput::with_capacity(FailingSeekWithData(Cursor::new(vec![7_u8])), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
@@ -286,14 +286,17 @@ fn test_eof_tail_failed_seek_preserves_retry() {
         ErrorKind::BrokenPipe,
         input.seek(SeekFrom::Start(0)).unwrap_err().kind()
     );
-    assert_eq!(input.unread(), &[7]);
+    assert!(input.unread().is_empty());
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
     assert_eq!(
-        input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap(),
-        2
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 1, 2)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
     );
-    assert_eq!(decoder.calls, ["ordinary", "eof", "eof"]);
+    assert_eq!(decoder.calls, ["ordinary", "eof"]);
 }
 
 #[test]
