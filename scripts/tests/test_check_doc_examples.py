@@ -1,8 +1,10 @@
 """Regression tests for Markdown example extraction and manifest validation."""
 
 import importlib.util
+import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "check-doc-examples.py"
@@ -86,6 +88,36 @@ class ExtractFencesTests(unittest.TestCase):
     def test_unclosed_rust_fence_is_rejected_with_location(self):
         with self.assertRaisesRegex(CHECKER.CheckError, r"guide.md:3.*unclosed"):
             CHECKER.extract_fences("# Topic\n\n```rust\nlet value = 1;\n", "guide.md")
+
+
+class DependencyVersionTests(unittest.TestCase):
+    def read_version(self, content):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        manifest = pathlib.Path(temporary.name) / "Cargo.toml"
+        manifest.write_text(content, encoding="utf-8")
+        return CHECKER.qubit_io_version(manifest)
+
+    def test_reads_string_dependency_form(self):
+        self.assertEqual("^0.20", self.read_version('[dependencies]\nqubit-io = "^0.20"\n'))
+
+    def test_reads_table_dependency_form(self):
+        self.assertEqual("^0.20", self.read_version('[dependencies]\nqubit-io = { version = "^0.20", optional = true }\n'))
+
+    def test_missing_dependency_has_clear_error(self):
+        with self.assertRaisesRegex(CHECKER.CheckError, r"missing.*qubit-io"):
+            self.read_version("[dependencies]\nserde = \"^1\"\n")
+
+    def test_missing_or_malformed_version_has_clear_error(self):
+        for dependency in ('{ optional = true }', '42', '{ version = 42 }', '{ version = "" }'):
+            with self.subTest(dependency=dependency), self.assertRaisesRegex(CHECKER.CheckError, r"version must be a non-empty string"):
+                self.read_version(f"[dependencies]\nqubit-io = {dependency}\n")
+
+    def test_generated_doc_manifest_uses_root_constraint(self):
+        version = CHECKER.qubit_io_version(CHECKER.ROOT / "Cargo.toml")
+        dependencies = CHECKER.doc_example_dependencies(["io"], "", CHECKER.ROOT / "Cargo.toml")
+        self.assertIn(f"qubit-io = {json.dumps(version)}", dependencies)
+        self.assertNotIn('qubit-io = "^0.19"', dependencies)
 
 
 class ManifestTests(unittest.TestCase):
