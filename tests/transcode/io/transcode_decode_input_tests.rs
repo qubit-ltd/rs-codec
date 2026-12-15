@@ -262,11 +262,115 @@ fn test_eof_tail_invalid_range_preserves_retry() {
 }
 
 #[test]
+fn test_eof_retry_state_consume_zero_preserves_and_positive_clears() {
+    let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
+    let mut decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut decoder);
+    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+
+    input.consume(0);
+    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+    input.consume(1);
+    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+}
+
+#[test]
+fn test_eof_retry_state_transcode_step_clears_boundary() {
+    let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
+    let mut first_decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut first_decoder);
+
+    let mut decoder = EofRetryDecoder::default();
+    let mut mapper = map_error;
+    let progress = input
+        .transcode_step(&mut decoder, &mut mapper, &mut [0_u32; 1], 0, 1)
+        .expect("ordinary step should succeed");
+    assert_eq!(Some(TranscodeProgress::need_input(crate::nonzero(2), 0, 0)), progress);
+    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+}
+
+#[derive(Debug, Default)]
+struct FailingEofDecoder;
+
+impl Transcoder for FailingEofDecoder {
+    type Input = u8;
+    type Output = u32;
+    type Error = TranscodeDecodeError<PairDecodeError>;
+
+    fn max_transcode_output_len(&self, len: usize) -> Result<usize, CapacityError> {
+        Ok(len)
+    }
+
+    fn reset(&mut self, _output: &mut [u32], _index: usize) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
+    fn transcode(
+        &mut self,
+        _input: &[u8],
+        _index: usize,
+        _output: &mut [u32],
+        _output_index: usize,
+    ) -> Result<TranscodeProgress, Self::Error> {
+        Ok(TranscodeProgress::complete(0, 0))
+    }
+
+    fn transcode_eof(
+        &mut self,
+        _input: &[u8],
+        _index: usize,
+        _output: &mut [u32],
+        _output_index: usize,
+    ) -> Result<TranscodeProgress, Self::Error> {
+        Err(domain(PairDecodeError::BadInputIndex))
+    }
+
+    fn finish(&mut self, _output: &mut [u32], _index: usize) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn test_eof_retry_state_eof_error_clears_boundary() {
+    let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
+    let mut decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut decoder);
+
+    let error = input
+        .transcode_eof_step(&mut FailingEofDecoder, &mut map_error, &mut [0_u32; 1], 0, 1)
+        .expect_err("configured EOF decoder should fail");
+    assert_eq!(ErrorKind::InvalidData, error.kind());
+    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+}
+
+#[test]
+fn test_clear_eof_retry_allows_switching_decoders() {
+    let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
+    let mut old_decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut old_decoder);
+
+    input.clear_eof_retry();
+    let mut new_decoder = EofRetryDecoder::default();
+    let mut mapper = map_error;
+    let mut output = [99_u32; 4];
+    assert_eq!(
+        2,
+        input
+            .transcode(&mut new_decoder, &mut mapper, &mut output, 1, 2)
+            .unwrap()
+    );
+    assert_eq!([99, 7, 8, 99], output);
+    assert_eq!(["ordinary", "eof"], new_decoder.calls.as_slice());
+}
+
+#[test]
 fn test_eof_tail_successful_seek_starts_new_window() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
+    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
     assert_eq!(input.seek(SeekFrom::Start(0)).unwrap(), 0);
+    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
     decoder.reset(&mut [], 0).expect("reset decoder for new window");
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
@@ -286,17 +390,15 @@ fn test_eof_tail_failed_seek_requires_position_recovery() {
         ErrorKind::BrokenPipe,
         input.seek(SeekFrom::Start(0)).unwrap_err().kind()
     );
+    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
     assert!(input.unread().is_empty());
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
     assert_eq!(
-        input
-            .transcode(&mut decoder, &mut mapper, &mut output, 1, 2)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidData
+        0,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap()
     );
-    assert_eq!(decoder.calls, ["ordinary", "eof"]);
+    assert_eq!(decoder.calls, ["ordinary", "eof", "eof"]);
 }
 
 #[test]

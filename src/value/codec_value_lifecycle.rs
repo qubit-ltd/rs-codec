@@ -16,6 +16,40 @@ use crate::TranscodeEncodeErrorOf;
 use crate::TranscodeFailure;
 use crate::codec::assert_unit_bounds;
 
+/// Internal vector guard used by complete-value encoding.
+///
+/// The alias keeps the guard implementation associated with this lifecycle
+/// module while exposing the short name at its call site.
+///
+/// # Type Parameters
+///
+/// - `T`: Unit stored in the output vector.
+pub(crate) type VecTruncateGuard<'a, T> = CodecValueLifecycle<'a, T>;
+
+/// Tracks a vector length while one complete codec lifecycle is written.
+///
+/// # Type Parameters
+///
+/// - `T`: Unit stored in the output vector.
+pub(crate) struct CodecValueLifecycle<'a, T> {
+    /// Destination vector being written.
+    pub(crate) output: &'a mut std::vec::Vec<T>,
+    /// Length to restore if the operation exits early.
+    pub(crate) original_len: usize,
+    /// Whether dropping this guard should truncate the vector.
+    pub(crate) active: bool,
+}
+
+/// Restores the vector length when a complete-value write exits early.
+impl<T> Drop for CodecValueLifecycle<'_, T> {
+    /// Truncates an active vector guard to its original length.
+    fn drop(&mut self) {
+        if self.active {
+            self.output.truncate(self.original_len);
+        }
+    }
+}
+
 /// Returns the conservative maximum unit count for a complete encode lifecycle.
 ///
 /// # Type Parameters
@@ -170,8 +204,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics when the codec consumes beyond available input or its declared decode
-/// maximum, or writes more reset or finish values than its declared bounds.
+/// Panics when the codec reports an invalid incomplete-input requirement,
+/// consumes beyond available input or its declared decode maximum, or writes
+/// more reset or finish values than its declared bounds.
 pub(crate) fn decode_exact_complete_value<C>(
     codec: &mut C,
     input: &[C::Unit],
@@ -201,7 +236,19 @@ where
         // required by `Codec::decode_eof` at index 0.
         codec.decode_eof(input, 0)
     }
-    .map_err(|failure| TranscodeDecodeError::from_decode_failure(failure, 0, input.len()))?;
+    .map_err(|failure| {
+        if let crate::DecodeFailure::Incomplete { required_total, .. } = &failure {
+            assert!(
+                required_total.get() > input.len(),
+                "Codec::decode_eof reported Incomplete without requiring more input",
+            );
+            assert!(
+                required_total.get() <= C::MAX_DECODE_UNITS_PER_VALUE,
+                "Codec::decode_eof required more units than Codec::MAX_DECODE_UNITS_PER_VALUE",
+            );
+        }
+        TranscodeDecodeError::from_decode_failure(failure, 0, input.len())
+    })?;
     assert!(
         consumed.get() <= input.len(),
         "Codec::decode consumed beyond available input",

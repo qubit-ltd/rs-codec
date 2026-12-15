@@ -50,8 +50,10 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// explicitly.
 ///
 /// Pending units should be flushed or recovered before this adapter is
-/// dropped. Its wrapped buffer only makes a best-effort drain during drop,
-/// skips that drain after an inner I/O panic, and ignores any output error.
+/// dropped. Its wrapped buffer makes a best-effort drain during drop unless
+/// recovery is indeterminate. It skips draining after a non-`Interrupted`
+/// write error, an impossible write count, or an inner I/O panic, and ignores
+/// any drain error.
 ///
 /// # Type Parameters
 ///
@@ -225,6 +227,10 @@ where
     ///
     /// The full backing storage, the spare start index, and the spare unit
     /// count.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the wrapped output has indeterminate recovery.
     #[must_use]
     #[inline]
     pub fn spare_raw_parts_mut(&mut self) -> (&mut [O::Item], usize, usize) {
@@ -242,6 +248,10 @@ where
     /// The caller must guarantee that `count <= Self::spare_capacity()` and
     /// that the corresponding units in the returned spare slice have been
     /// initialized.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the wrapped output has indeterminate recovery.
     #[inline]
     pub unsafe fn advance(&mut self, count: usize) {
         // SAFETY: The caller guarantees `count` and initialization invariants.
@@ -779,8 +789,8 @@ where
     ///
     /// # Errors
     ///
-    /// Returns capacity, transcode finalization, or wrapped output flush
-    /// errors.
+    /// Returns an error if output recovery is indeterminate, or capacity,
+    /// transcode finalization, or wrapped output flush errors.
     ///
     /// # Panics
     ///
@@ -815,8 +825,10 @@ where
     ///
     /// # Errors
     ///
-    /// Returns capacity planning, allocation, or transcoder finalization
-    /// errors. It does not perform output I/O; use [`Self::finish`] to deliver
+    /// Returns [`ErrorKind::Other`] if output recovery is indeterminate, or
+    /// capacity planning, allocation, or transcoder finalization errors. The
+    /// indeterminate recovery check happens before querying or invoking the
+    /// encoder. It does not perform output I/O; use [`Self::finish`] to deliver
     /// the buffered final units and flush the wrapped output.
     ///
     /// # Panics
@@ -829,6 +841,7 @@ where
         E: Transcoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
     {
+        self.output.ensure_spare_capacity(0)?;
         let required = match encoder.max_finish_output_len() {
             Ok(required) => required,
             Err(error) => return Err(capacity_error_to_invalid_data(error)),

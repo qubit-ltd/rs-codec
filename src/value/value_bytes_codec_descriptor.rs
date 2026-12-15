@@ -14,6 +14,7 @@ use core::fmt::Formatter;
 use core::fmt::Result as FmtResult;
 use std::any::Any;
 use std::any::TypeId;
+use std::borrow::Borrow;
 use std::error::Error;
 
 use crate::ValueCodecExecutionError;
@@ -83,6 +84,8 @@ impl ValueBytesCodecDescriptor {
     /// can retain their source across thread boundaries. The codec and value
     /// types themselves need not implement these traits; `V` only needs to be
     /// `'static` because decoded values are returned through `Any`.
+    /// Use [`Self::of_borrowed`] when the encoder accepts a borrowed view of
+    /// `V` instead of `V` itself.
     ///
     /// # Type Parameters
     ///
@@ -101,12 +104,93 @@ impl ValueBytesCodecDescriptor {
         <C as ValueDecoder<[u8]>>::Error: Error + Send + Sync + 'static,
         V: 'static,
     {
+        Self::of_borrowed::<C, V, V>()
+    }
+
+    /// Creates a descriptor that encodes an owned value through a borrowed
+    /// view.
+    ///
+    /// The descriptor accepts and returns the owned type `V`. During each
+    /// encode call it checks that the erased value is exactly `V`, then
+    /// borrows an `I` view for that call only. The view is never stored. Each
+    /// operation constructs a fresh `C::default()` codec. Both codec error
+    /// types must implement `Error + Send + Sync + 'static`; `C` and `V`
+    /// themselves need not be `Send` or `Sync`.
+    ///
+    /// # Type Parameters
+    ///
+    /// - `C`: Default-constructible codec encoding `I` and decoding into `V`.
+    /// - `V`: Owned type erased by this descriptor and produced by decode.
+    /// - `I`: Borrowed encoder input view; it may be unsized.
+    ///
+    /// # Returns
+    ///
+    /// Returns immutable function metadata without constructing a codec.
+    ///
+    /// # Errors
+    ///
+    /// Encoding reports a type mismatch if the erased value is not `V`, or
+    /// retains the encoder source error. Decoding retains the decoder source
+    /// error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::convert::Infallible;
+    /// use qubit_codec::{ValueBytesCodecDescriptor, ValueDecoder, ValueEncoder};
+    ///
+    /// #[derive(Default)] struct Bytes;
+    /// impl ValueEncoder<[u8]> for Bytes {
+    ///     type Output = Vec<u8>; type Error = Infallible;
+    ///     fn encode(&mut self, input: &[u8]) -> Result<Vec<u8>, Infallible> { Ok(input.to_vec()) }
+    /// }
+    /// impl ValueDecoder<[u8]> for Bytes {
+    ///     type Output = Vec<u8>; type Error = Infallible;
+    ///     fn decode(&mut self, input: &[u8]) -> Result<Vec<u8>, Infallible> { Ok(input.to_vec()) }
+    /// }
+    /// let descriptor = ValueBytesCodecDescriptor::of_borrowed::<Bytes, Vec<u8>, [u8]>();
+    /// let value = vec![1_u8, 2];
+    /// assert_eq!(descriptor.encode(&value).unwrap(), value);
+    /// let decoded = descriptor.decode(&[3, 4]).unwrap().downcast::<Vec<u8>>().unwrap();
+    /// assert_eq!(*decoded, vec![3, 4]);
+    /// ```
+    ///
+    /// The owned type must implement [`Borrow`] for the selected input view,
+    /// and decoder output must be exactly `V`:
+    ///
+    /// ```compile_fail
+    /// use core::convert::Infallible;
+    /// use qubit_codec::{ValueBytesCodecDescriptor, ValueDecoder, ValueEncoder};
+    /// #[derive(Default)] struct Bytes;
+    /// impl ValueEncoder<str> for Bytes { type Output = Vec<u8>; type Error = Infallible; fn encode(&mut self, v: &str) -> Result<Vec<u8>, Infallible> { Ok(v.as_bytes().to_vec()) } }
+    /// impl ValueDecoder<[u8]> for Bytes { type Output = String; type Error = Infallible; fn decode(&mut self, v: &[u8]) -> Result<String, Infallible> { Ok(String::from_utf8_lossy(v).into_owned()) } }
+    /// let _ = ValueBytesCodecDescriptor::of_borrowed::<Bytes, Vec<u8>, str>();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use core::convert::Infallible;
+    /// use qubit_codec::{ValueBytesCodecDescriptor, ValueDecoder, ValueEncoder};
+    /// #[derive(Default)] struct Bytes;
+    /// impl ValueEncoder<[u8]> for Bytes { type Output = Vec<u8>; type Error = Infallible; fn encode(&mut self, v: &[u8]) -> Result<Vec<u8>, Infallible> { Ok(v.to_vec()) } }
+    /// impl ValueDecoder<[u8]> for Bytes { type Output = String; type Error = Infallible; fn decode(&mut self, v: &[u8]) -> Result<String, Infallible> { Ok(String::from_utf8_lossy(v).into_owned()) } }
+    /// let _ = ValueBytesCodecDescriptor::of_borrowed::<Bytes, Vec<u8>, [u8]>();
+    /// ```
+    #[must_use]
+    #[inline]
+    pub const fn of_borrowed<C, V, I>() -> Self
+    where
+        C: Default + ValueEncoder<I, Output = Vec<u8>> + ValueDecoder<[u8], Output = V> + 'static,
+        <C as ValueEncoder<I>>::Error: Error + Send + Sync + 'static,
+        <C as ValueDecoder<[u8]>>::Error: Error + Send + Sync + 'static,
+        V: Borrow<I> + 'static,
+        I: ?Sized,
+    {
         Self {
             codec_type_id: TypeId::of::<C>,
             codec_type_name: type_name::<C>,
             value_type_id: TypeId::of::<V>,
             value_type_name: type_name::<V>,
-            encode: encode::<C, V>,
+            encode: encode::<C, V, I>,
             decode: decode::<C, V>,
         }
     }
@@ -238,12 +322,12 @@ impl Debug for ValueBytesCodecDescriptor {
 ///
 /// Returns `TypeMismatch` for a different concrete type, or `EncodeFailed`
 /// retaining the codec source error if encoding fails.
-fn encode<C, V>(value: &dyn Any) -> Result<Vec<u8>, ValueCodecExecutionError>
+fn encode<C, V, I>(value: &dyn Any) -> Result<Vec<u8>, ValueCodecExecutionError>
 where
-    C: Default + ValueEncoder<V, Output = Vec<u8>> + ValueDecoder<[u8], Output = V> + 'static,
-    <C as ValueEncoder<V>>::Error: Error + Send + Sync + 'static,
-    <C as ValueDecoder<[u8]>>::Error: Error + Send + Sync + 'static,
-    V: 'static,
+    C: Default + ValueEncoder<I, Output = Vec<u8>>,
+    <C as ValueEncoder<I>>::Error: Error + Send + Sync + 'static,
+    V: Borrow<I> + 'static,
+    I: ?Sized,
 {
     let value = value
         .downcast_ref::<V>()
@@ -251,12 +335,12 @@ where
             expected_type: type_name::<V>(),
             actual_type: value.type_id(),
         })?;
-    C::default()
-        .encode(value)
-        .map_err(|source| ValueCodecExecutionError::EncodeFailed {
+    <C as ValueEncoder<I>>::encode(&mut C::default(), <V as Borrow<I>>::borrow(value)).map_err(|source| {
+        ValueCodecExecutionError::EncodeFailed {
             codec_type: type_name::<C>(),
             source: Box::new(source),
-        })
+        }
+    })
 }
 
 /// Decodes one byte slice and erases the typed output safely.
@@ -279,8 +363,7 @@ where
 /// Returns `DecodeFailed` retaining the codec source error on decode failure.
 fn decode<C, V>(input: &[u8]) -> Result<Box<dyn Any>, ValueCodecExecutionError>
 where
-    C: Default + ValueEncoder<V, Output = Vec<u8>> + ValueDecoder<[u8], Output = V> + 'static,
-    <C as ValueEncoder<V>>::Error: Error + Send + Sync + 'static,
+    C: Default + ValueDecoder<[u8], Output = V>,
     <C as ValueDecoder<[u8]>>::Error: Error + Send + Sync + 'static,
     V: 'static,
 {

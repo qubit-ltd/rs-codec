@@ -420,6 +420,8 @@ qubit-codec = { version = "^0.18", features = ["io"] }
 
 `TranscodeDecodeInput` and `TranscodeEncodeOutput` integrate buffered `qubit-io` traits. At confirmed EOF, `decode_eof` is tried when the retained tail reaches the codec minimum; the incomplete hook runs only if it still reports incomplete. A shorter tail may reach the hook with no codec source. The synchronous `transcode` method dispatches `transcode_eof` when driven through EOF with output capacity remaining; if no unread tail remains, it passes empty input so a decoder can act on retained state. `transcode_eof_step` also dispatches an empty input when called explicitly with output capacity. `rs-codec-misc`'s percent codec uses this boundary to interpret a trailing `%` or `%A` as a malformed escape; the adapter decides when input is final, while the format codec owns that interpretation.
 
+`TranscodeDecodeInput` stores no decoder-internal state. It records only a pending EOF retry boundary at the current buffer tail after EOF returns `NeedOutput`. Consuming units, successfully decoding a step, refilling new units, and successfully seeking clear that boundary; `consume(0)` and a failed seek preserve it. If you abandon a decoder after EOF `NeedOutput` and switch to another decoder without consuming or repositioning the buffer, call `clear_eof_retry()` first. The adapter's `reset` method resets the decoder but does not clear this boundary.
+
 An EOF step accepts `Complete` or `NeedOutput`. If a custom decoder successfully returns `NeedInput` after EOF, the bridge returns `InvalidData` without committing that progress's source consumption. This validation does not roll back decoder state or output already written by the decoder.
 
 The batch decode `transcode` return count is not a completion signal: a short return, including zero, can mean the decoder needs a larger contiguous output range. Add the reported output to the destination and retry with enough capacity, or use `transcode_step` and `transcode_eof_step` to observe the stop reason and required capacity. See [`TranscodeDecodeInput` Rustdoc](../src/transcode/io/transcode_decode_input.rs) for the step methods.
@@ -672,7 +674,7 @@ fn main() {
 }
 ```
 
-For a byte view, use `value = Vec<u8>, input = [u8]`; the descriptor continues to validate and return `Vec<u8>`.
+For a byte view, use `value = Vec<u8>, input = [u8]`; the descriptor continues to validate and return `Vec<u8>`. `ValueBytesCodecDescriptor::of_borrowed::<Codec, Vec<u8>, [u8]>()` constructs this descriptor directly, while `register_value_bytes_codec!(..., value = Vec<u8>, input = [u8])` declares it for the global registry. The codec implements `ValueEncoder<[u8]>` and `ValueDecoder<[u8], Output = Vec<u8>>`.
 
 Bytes whole-value wire example (`Vec<u8>` encode output, `&[u8]` decode input):
 

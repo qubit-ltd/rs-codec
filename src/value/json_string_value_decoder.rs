@@ -7,6 +7,7 @@
 // =============================================================================
 //! Serde JSON string decoder for one owned value.
 
+use core::fmt;
 use core::marker::PhantomData;
 
 use serde::de::DeserializeOwned;
@@ -41,10 +42,30 @@ use super::ValueDecoder;
 /// assert_eq!(point, Point { x: 1, y: 2 });
 /// ```
 #[must_use]
-#[derive(Debug)]
 pub struct JsonStringValueDecoder<T> {
     /// Tracks the owned output type without storing a value between calls.
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
+}
+
+/// Formats this stateless JSON marker without imposing bounds on its value
+/// type.
+impl<T> fmt::Debug for JsonStringValueDecoder<T> {
+    /// Writes the marker type name to the formatter.
+    ///
+    /// # Parameters
+    ///
+    /// - `formatter`: Destination and formatting options.
+    ///
+    /// # Returns
+    ///
+    /// Unit on successful formatting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the marker name fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("JsonStringValueDecoder").finish()
+    }
 }
 
 impl<T> Copy for JsonStringValueDecoder<T> {}

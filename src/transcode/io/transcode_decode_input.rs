@@ -45,10 +45,11 @@ use crate::codec::assert_unit_bounds;
 
 /// Decodes an [`Input`] unit stream into an [`Input`] value stream.
 ///
-/// This type owns only the unit-level [`qubit_io::BufferedInput`]. Callers pass
-/// a streaming [`Transcoder`] and error mapper to each decode operation, which
-/// lets one buffered input drive different decoders without nesting buffers or
-/// storing decoder-specific state in the buffer owner.
+/// This type owns only the unit-level [`qubit_io::BufferedInput`]; it stores no
+/// decoder-internal state. It records whether an EOF operation stopped at an
+/// output-capacity boundary at the current buffer tail. If a caller switches
+/// decoders after EOF [`TranscodeStatus::NeedOutput`] without consuming or
+/// repositioning the buffer, it must call [`Self::clear_eof_retry`] first.
 ///
 /// # Type Parameters
 ///
@@ -268,6 +269,7 @@ where
     /// Consumed input is committed before this method returns. Callers can use
     /// the returned [`TranscodeProgress`] to distinguish `NeedOutput` from an
     /// incomplete input tail without guessing from the unread buffer alone.
+    /// A successful decode step clears any pending EOF retry boundary.
     ///
     /// # Type Parameters
     ///
@@ -299,6 +301,11 @@ where
     /// performed before the failure is not rolled back at the wrapped input.
     /// Do not replay the original input unless the decoder defines an explicit
     /// recovery protocol.
+    ///
+    /// This buffer owner stores no decoder-internal state. It records only an
+    /// EOF retry boundary at the current buffer tail. If switching decoders
+    /// after EOF `NeedOutput` without consuming or repositioning the buffer,
+    /// call [`Self::clear_eof_retry`] first.
     pub fn transcode_step<D, M, Value>(
         &mut self,
         decoder: &mut D,
@@ -328,6 +335,7 @@ where
             .transcode(self.unread(), 0, &mut output[..output_end], output_index)
             .map_err(&mut *map_error)
             .and_then(|progress| validate_decode_progress(progress, 0, available_input, output_index, count))?;
+        self.eof_retry_pending = false;
         self.consume(progress.read());
         Ok(Some(progress))
     }
@@ -336,7 +344,9 @@ where
     ///
     /// This method does not read from the wrapped input. It passes the current
     /// unread buffer to [`Transcoder::transcode_eof`], validates the returned
-    /// progress, and commits consumed source units before returning.
+    /// progress, and commits consumed source units before returning. An EOF
+    /// `NeedOutput` records a retry boundary at the current buffer tail. Any
+    /// decoder or progress-validation error clears that boundary.
     ///
     /// # Type Parameters
     ///
@@ -386,16 +396,26 @@ where
             return Ok(TranscodeProgress::complete(0, 0));
         }
         let available_input = self.unread_len();
-        let progress = decoder
+        let result = decoder
             .transcode_eof(self.unread(), 0, &mut output[..output_end], output_index)
             .map_err(&mut *map_error)
-            .and_then(|progress| validate_eof_decode_progress(progress, 0, available_input, output_index, count))?;
+            .and_then(|progress| validate_eof_decode_progress(progress, 0, available_input, output_index, count));
+        let progress = match result {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.eof_retry_pending = false;
+                return Err(error);
+            }
+        };
         self.consume(progress.read());
         self.eof_retry_pending = matches!(progress.status(), TranscodeStatus::NeedOutput { .. });
         Ok(progress)
     }
 
     /// Consumes unread units from the current buffer window.
+    ///
+    /// Consuming one or more units clears any pending EOF retry boundary;
+    /// `consume(0)` leaves it unchanged.
     ///
     /// # Parameters
     ///
@@ -411,6 +431,22 @@ where
         unsafe {
             self.input.consume(count);
         }
+        if count > 0 {
+            self.eof_retry_pending = false;
+        }
+    }
+
+    /// Clears the pending EOF retry boundary without changing buffered units.
+    ///
+    /// Call this when abandoning a decoder after EOF returned
+    /// [`TranscodeStatus::NeedOutput`] and switching to another decoder while
+    /// leaving the unread buffer tail and input position unchanged. The next
+    /// batch [`Self::transcode`] call will then invoke ordinary streaming
+    /// decoding. This method does not reset or otherwise modify any decoder
+    /// state.
+    #[inline]
+    pub fn clear_eof_retry(&mut self) {
+        self.eof_retry_pending = false;
     }
 
     /// Copies unread units into an indexed output range without consuming them.
@@ -534,8 +570,12 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the codec reports more reset or finish values than its
-    /// declared bounds.
+    /// Panics when codec bounds are inconsistent, when decoding reports an
+    /// `Incomplete { required_total }` above
+    /// [`Codec::MAX_DECODE_UNITS_PER_VALUE`], or when reset or finish reports
+    /// more values than its declared bound. A decode consumption count beyond
+    /// the unread window and an incomplete count that does not require more
+    /// input are rejected with `InvalidData`.
     pub fn read_decoded_with<C, M>(&mut self, codec: &mut C, map_error: M) -> Result<C::Value>
     where
         C: Codec<Unit = I::Item>,
@@ -591,8 +631,12 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the codec reports more reset or finish values than its
-    /// declared bounds.
+    /// Panics when codec bounds are inconsistent, when decoding reports an
+    /// `Incomplete { required_total }` above
+    /// [`Codec::MAX_DECODE_UNITS_PER_VALUE`], or when reset or finish reports
+    /// more values than its declared bound. A decode consumption count beyond
+    /// the unread window and an incomplete count that does not require more
+    /// input are rejected with `InvalidData`.
     pub fn read_decoded_lifecycle_with<C, M>(
         &mut self,
         codec: &mut C,
@@ -666,8 +710,12 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the codec reports more reset or finish values than its
-    /// declared bounds.
+    /// Panics when codec bounds are inconsistent, when decoding reports an
+    /// `Incomplete { required_total }` above
+    /// [`Codec::MAX_DECODE_UNITS_PER_VALUE`], or when reset or finish reports
+    /// more values than its declared bound. A decode consumption count beyond
+    /// the unread window and an incomplete count that does not require more
+    /// input are rejected with `InvalidData`.
     pub fn read_decoded_lifecycle_with_scratch<C, M>(
         &mut self,
         codec: &mut C,
@@ -685,6 +733,10 @@ where
     /// Runs decoder reset into an indexed output range.
     ///
     /// This method does not read or consume buffered input units.
+    /// `TranscodeDecodeInput` stores no decoder-internal state, so resetting a
+    /// decoder does not clear a pending EOF retry boundary. If switching to a
+    /// different decoder after EOF `NeedOutput` without consuming or
+    /// repositioning the buffer, call [`Self::clear_eof_retry`] first.
     ///
     /// # Type Parameters
     ///
@@ -790,7 +842,9 @@ where
     /// Use the step methods when the exact stop reason is needed. Explicitly
     /// refilling new units, seeking, or switching to raw/single-value reads
     /// changes the input context; callers remain responsible for the decoder
-    /// lifecycle when continuing after such a switch.
+    /// lifecycle when continuing after such a switch. If switching decoders
+    /// after EOF `NeedOutput` without consuming or repositioning the buffer,
+    /// call [`Self::clear_eof_retry`] first.
     pub fn transcode<D, M, Value>(
         &mut self,
         decoder: &mut D,
@@ -948,6 +1002,8 @@ where
     I: SeekableByteInput,
 {
     /// Seeks the wrapped byte input and discards buffered bytes after success.
+    /// A successful seek clears a pending EOF retry boundary; a failed seek
+    /// preserves it. This adapter stores no decoder-internal state.
     ///
     /// # Parameters
     ///
@@ -962,8 +1018,9 @@ where
     /// Returns seek errors from the wrapped input.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
+        let position = self.input.seek_to(position)?;
         self.eof_retry_pending = false;
-        self.input.seek_to(position)
+        Ok(position)
     }
 }
 
@@ -1156,6 +1213,7 @@ where
         formatter
             .debug_struct("TranscodeDecodeInput")
             .field("input", &self.input)
+            .field("eof_retry_pending", &self.eof_retry_pending)
             .finish()
     }
 }

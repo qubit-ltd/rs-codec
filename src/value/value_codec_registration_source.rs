@@ -57,8 +57,11 @@ impl ValueCodecRegistrationSource {
     ///
     /// Returns a location that borrows all four captured parts statically.
     ///
-    /// Prefer the registration macros over calling this directly.
-    #[doc(hidden)]
+    /// Use [`crate::register_value_string_codec`] or
+    /// [`crate::register_value_bytes_codec`] for process-wide inventory
+    /// registration. For an explicitly constructed local registry, pass a
+    /// registration containing this source to
+    /// [`crate::ValueCodecRegistry::from_registrations`].
     #[inline]
     #[must_use]
     pub const fn new(crate_name: &'static str, module_path: &'static str, file: &'static str, line: u32) -> Self {
