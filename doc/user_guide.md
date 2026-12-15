@@ -674,7 +674,7 @@ fn main() {
 }
 ```
 
-For a byte view, use `value = Vec<u8>, input = [u8]`; the descriptor continues to validate and return `Vec<u8>`.
+For a byte view, use `value = Vec<u8>, input = [u8]`; the descriptor continues to validate and return `Vec<u8>`. `ValueBytesCodecDescriptor::of_borrowed::<Codec, Vec<u8>, [u8]>()` constructs this descriptor directly, while `register_value_bytes_codec!(..., value = Vec<u8>, input = [u8])` declares it for the global registry. The codec implements `ValueEncoder<[u8]>` and `ValueDecoder<[u8], Output = Vec<u8>>`.
 
 Bytes whole-value wire example (`Vec<u8>` encode output, `&[u8]` decode input):
 

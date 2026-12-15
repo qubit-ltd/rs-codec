@@ -51,6 +51,27 @@ impl ValueDecoder<[u8]> for MirrorU32BytesCodec {
 #[derive(Default)]
 struct MirrorVecU8BytesCodec;
 
+#[derive(Default)]
+struct BorrowedVecBytesCodec;
+
+impl ValueEncoder<[u8]> for BorrowedVecBytesCodec {
+    type Output = Vec<u8>;
+    type Error = Error;
+
+    fn encode(&mut self, input: &[u8]) -> Result<Self::Output, Self::Error> {
+        Ok(input.to_vec())
+    }
+}
+
+impl ValueDecoder<[u8]> for BorrowedVecBytesCodec {
+    type Output = Vec<u8>;
+    type Error = Error;
+
+    fn decode(&mut self, input: &[u8]) -> Result<Self::Output, Self::Error> {
+        Ok(input.to_vec())
+    }
+}
+
 impl ValueEncoder<Vec<u8>> for MirrorVecU8BytesCodec {
     type Output = Vec<u8>;
     type Error = Error;
@@ -103,6 +124,17 @@ impl ValueDecoder<[u8]> for MirrorVecU8BytesCodec {
 static U32_DESCRIPTOR: ValueBytesCodecDescriptor = ValueBytesCodecDescriptor::of::<MirrorU32BytesCodec, u32>();
 static VEC_DESCRIPTOR: ValueBytesCodecDescriptor = ValueBytesCodecDescriptor::of::<MirrorVecU8BytesCodec, Vec<u8>>();
 static FRESH_BYTES: ValueBytesCodecDescriptor = ValueBytesCodecDescriptor::of::<FreshBytesCodec, Vec<u8>>();
+static BORROWED_VEC: ValueBytesCodecDescriptor =
+    ValueBytesCodecDescriptor::of_borrowed::<BorrowedVecBytesCodec, Vec<u8>, [u8]>();
+
+#[test]
+fn test_borrowed_descriptor_encodes_owned_vec_through_slice_view() {
+    let input = vec![1_u8, 2, 3];
+    assert_eq!(BORROWED_VEC.encode(&input).unwrap(), input);
+    let decoded = BORROWED_VEC.decode(&[4, 5]).unwrap();
+    assert_eq!(*decoded.downcast::<Vec<u8>>().unwrap(), vec![4, 5]);
+    assert_eq!(BORROWED_VEC.value_type_id(), TypeId::of::<Vec<u8>>());
+}
 
 #[test]
 fn test_metadata_matches_the_types_selected_at_construction() {

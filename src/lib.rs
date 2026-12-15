@@ -32,8 +32,8 @@
 //! - [`ValueEncoder`] and [`ValueDecoder`] for whole-value convenience APIs.
 //! - [`ByteOrder`], [`ByteOrderSpec`], [`BigEndian`], [`LittleEndian`], and
 //!   [`NativeEndian`] for shared byte-order metadata.
-//! - `qubit_utils::nonzero()` for checked `NonZeroUsize` construction shared by
-//!   codec implementations.
+//! - Checked `NonZeroUsize` construction via `qubit_utils::nonzero()` from the
+//!   sibling `qubit-utils` crate.
 //!
 //! Concrete codecs live in sibling crates such as `qubit-codec-binary`,
 //! `qubit-codec-text`, and `qubit-codec-misc`.
@@ -93,7 +93,8 @@
 //! ```text
 //! concrete I/O crates
 //!   |
-//! TranscodeDecodeInput / TranscodeEncodeOutput  [feature = "io"]
+//! TranscodeDecodeInput / TranscodeEncodeOutput
+//! AsyncTranscodeDecodeInput / AsyncTranscodeEncodeOutput  [feature = "io"]
 //!   |
 //! Transcode*Engine + Transcode*Hooks
 //! CodecTranscodeDecoder / Encoder / Converter

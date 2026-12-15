@@ -77,8 +77,40 @@ impl ValueDecoder<[u8]> for U32BeBytesCodec {
     }
 }
 
+#[derive(Default)]
+struct BorrowedVecBytesCodec;
+
+impl ValueEncoder<[u8]> for BorrowedVecBytesCodec {
+    type Output = Vec<u8>;
+    type Error = Error;
+    fn encode(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(input.to_vec())
+    }
+}
+
+impl ValueDecoder<[u8]> for BorrowedVecBytesCodec {
+    type Output = Vec<u8>;
+    type Error = Error;
+    fn decode(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(input.to_vec())
+    }
+}
+
 register_value_string_codec!(id = "example.u32", codec = U32StringCodec, value = u32,);
 register_value_bytes_codec!(id = "example.u32", codec = U32BeBytesCodec, value = u32,);
+register_value_bytes_codec!(id = "example.borrowed.vec", codec = BorrowedVecBytesCodec, value = Vec<u8>, input = [u8]);
+
+#[test]
+fn test_borrowed_bytes_macro_registration_encodes_owned_vec() {
+    let registry = ValueBytesCodecRegistry::try_global().unwrap();
+    let descriptor = registry.get("example.borrowed.vec").unwrap().descriptor();
+    let value = vec![9_u8, 8, 7];
+    assert_eq!(descriptor.encode(&value).unwrap(), value);
+    assert_eq!(
+        *descriptor.decode(&[6, 5]).unwrap().downcast::<Vec<u8>>().unwrap(),
+        vec![6, 5]
+    );
+}
 
 static STRING_DESCRIPTOR: ValueStringCodecDescriptor = ValueStringCodecDescriptor::of::<U32StringCodec, u32>();
 static BYTES_DESCRIPTOR: ValueBytesCodecDescriptor = ValueBytesCodecDescriptor::of::<U32BeBytesCodec, u32>();

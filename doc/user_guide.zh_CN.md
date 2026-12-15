@@ -674,7 +674,7 @@ fn main() {
 }
 ```
 
-字节视图可使用 `value = Vec<u8>, input = [u8]`；descriptor 仍核对并返回 `Vec<u8>`。
+字节视图可使用 `value = Vec<u8>, input = [u8]`；descriptor 仍核对并返回 `Vec<u8>`。可直接用 `ValueBytesCodecDescriptor::of_borrowed::<Codec, Vec<u8>, [u8]>()` 构造 descriptor，也可用 `register_value_bytes_codec!(..., value = Vec<u8>, input = [u8])` 声明全局注册项。codec 实现 `ValueEncoder<[u8]>` 和 `ValueDecoder<[u8], Output = Vec<u8>>`。
 
 字节 whole-value wire 示例（encode 产出 `Vec<u8>`，decode 输入 `&[u8]`）：
 
