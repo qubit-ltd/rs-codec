@@ -1,14 +1,13 @@
 [package]
 name = "qubit-codec"
-version = "0.17.7"
+version = "0.18.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100.1"
 autotests = false
 authors = ["Haixing Hu <starfish.hu@gmail.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/qubit-ltd/rs-codec"
 description = "Core codec traits and buffer conversion primitives for Rust"
-homepage = "https://github.com/qubit-ltd/rs-codec"
 documentation = "https://docs.rs/qubit-codec"
 readme = "README.md"
 keywords = ["codec", "transcoder", "byteorder", "buffer", "qubit"]
@@ -46,9 +45,9 @@ inventory = { version = "^0.3", optional = true }
 serde = { version = "^1.0", optional = true, default-features = false, features = ["std"] }
 serde_json = { version = "^1.0", optional = true, default-features = false, features = ["std"] }
 thiserror = "^2.0"
-qubit-utils = "^0.3"
-qubit-io = { version = "^0.19", optional = true }
 
+qubit-utils = "^0.4"
+qubit-io = { version = "^0.20", optional = true }
 
 [dev-dependencies]
 criterion = { version = "^0.8", default-features = false }

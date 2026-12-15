@@ -2,7 +2,7 @@
 
 [Chinese user guide](user_guide.zh_CN.md) · [README](../README.md) · [API reference](https://docs.rs/qubit-codec)
 
-This guide covers `qubit-codec` 0.17 on Rust 1.94 or later. It is for authors of codec and adapter crates who need shared capacity, lifecycle, and streaming mechanics while keeping format rules local. Application developers looking for a ready-made hex, Base64, or character-set implementation should use a domain crate instead. Reading through [Verify conversion results](#verify-conversion-results) is enough to ship a fixed-width `Codec` with owned and caller-buffered adapters. Later sections cover incremental streams, lifecycle decode, policy hooks, optional I/O bridges, and the `registry` feature.
+This guide covers `qubit-codec` ^0.18 on Rust 1.100.1 or later. It is for authors of codec and adapter crates who need shared capacity, lifecycle, and streaming mechanics while keeping format rules local. Application developers looking for a ready-made hex, Base64, or character-set implementation should use a domain crate instead. Reading through [Verify conversion results](#verify-conversion-results) is enough to ship a fixed-width `Codec` with owned and caller-buffered adapters. Later sections cover incremental streams, lifecycle decode, policy hooks, optional I/O bridges, and the `registry` feature.
 
 ## Contents
 
@@ -25,7 +25,7 @@ This guide covers `qubit-codec` 0.17 on Rust 1.94 or later. It is for authors of
 - [Connect buffered I/O](#connect-buffered-io)
 - [Register codecs for runtime lookup](#register-codecs-for-runtime-lookup)
   - [Build a local registry without global registration](#build-a-local-registry-without-global-registration)
-  - [Migrate registry users from 0.16 to 0.17](#migrate-registry-users-from-016-to-017)
+  - [Migrate registry users to ^0.18](#migrate-registry-users-to-018)
 - [Errors, diagnostics, and troubleshooting](#errors-diagnostics-and-troubleshooting)
 - [Boundaries and a practice checklist](#boundaries-and-a-practice-checklist)
 - [Further reading](#further-reading)
@@ -414,8 +414,8 @@ Enable feature `io` only when using the `qubit-io` bridges:
 
 ```toml
 [dependencies]
-qubit-io = "0.19"
-qubit-codec = { version = "0.17", features = ["io"] }
+qubit-io = "^0.20"
+qubit-codec = { version = "^0.18", features = ["io"] }
 ```
 
 `TranscodeDecodeInput` and `TranscodeEncodeOutput` integrate buffered `qubit-io` traits. At confirmed EOF, `decode_eof` is tried when the retained tail reaches the codec minimum; the incomplete hook runs only if it still reports incomplete. A shorter tail may reach the hook with no codec source. The synchronous `transcode` method dispatches `transcode_eof` when driven through EOF with output capacity remaining; if no unread tail remains, it passes empty input so a decoder can act on retained state. `transcode_eof_step` also dispatches an empty input when called explicitly with output capacity. `rs-codec-misc`'s percent codec uses this boundary to interpret a trailing `%` or `%A` as a malformed escape; the adapter decides when input is final, while the format codec owns that interpretation.
@@ -531,7 +531,7 @@ Enable feature `registry` when several crates must discover bidirectional whole-
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["registry"] }
+qubit-codec = { version = "^0.18", features = ["registry"] }
 ```
 
 Implement paired `ValueEncoder` and `ValueDecoder` for a fixed value type, then register. String and bytes wires use different codec types, macros, and process-wide registries; the same `ValueCodecId` may appear in both.
@@ -723,9 +723,9 @@ assert_eq!(42, *value);
 
 Each registered codec's associated errors must implement `Error + Send + Sync + 'static`, so an execution error can retain its source across threads. A successful decode still returns `Box<dyn Any>`; this constraint does not make the complete decode result transferable across threads. Direct calls to `ValueEncoder` and `ValueDecoder` are unchanged; the public registry descriptor constructors require thread-safe errors.
 
-### Migrate registry users from 0.16 to 0.17
+### Migrate registry users to ^0.18
 
-Update every crate that exchanges `ValueCodecId`, registration, descriptor, or registry types to `qubit-codec = "0.17"`. Cargo can build 0.16 and 0.17 side by side, but their Rust types and process-wide inventories are separate; a codec registered through 0.17 is invisible to a 0.16 registry. If a generic integration exposes registered codec errors, update its bounds to `Error + Send + Sync + 'static` or adapt the error at that boundary. Crates that use the buffered I/O adapters should also enable the `io` feature on the same 0.17 dependency.
+Update every crate that exchanges `ValueCodecId`, registration, descriptor, or registry types to `qubit-codec = "^0.18"`. Cargo can build 0.16, 0.17, and ^0.18 side by side, but their Rust types and process-wide inventories are separate; a codec registered through ^0.18 is invisible to a 0.16 or 0.17 registry. When migrating from 0.16, if a generic integration exposes registered codec errors, also update its bounds to `Error + Send + Sync + 'static` or adapt the error at that boundary. Crates that use the buffered I/O adapters should also enable the `io` feature on the same ^0.18 dependency.
 
 ## Errors, diagnostics, and troubleshooting
 

@@ -104,7 +104,8 @@ fn test_decode_failure_reports_invalid_unknown_consumption() {
 fn test_codec_trait_is_safe_and_accepts_non_copy_non_default_values() {
     let mut codec = PlainCodec;
 
-    // SAFETY: The input contains one unit, satisfying PlainCodec's decode bound.
+    // SAFETY: The input contains one unit, satisfying PlainCodec's decode
+    // bound.
     let (decoded_value, _) = unsafe { codec.decode(&[0x41], 0) }.expect("plain codec should decode a value");
     assert_eq!(NonDefaultValue(vec![0x41]), decoded_value);
 
@@ -112,7 +113,8 @@ fn test_codec_trait_is_safe_and_accepts_non_copy_non_default_values() {
     let expected_len = codec.encode_len(&value);
     assert_eq!(1, expected_len);
     let mut output = [0_u8; 1];
-    // SAFETY: The one-slot output satisfies PlainCodec's declared encoding bound.
+    // SAFETY: The one-slot output satisfies PlainCodec's declared encoding
+    // bound.
     let written = unsafe { codec.encode(&value, &mut output, 0) }.expect("plain codec encode is infallible");
     assert_eq!(expected_len, written);
     assert_eq!([0x42], output);

@@ -2754,7 +2754,8 @@ fn test_review_eof_step_preserves_output_requirement() {
     let mut mapper = map_error;
     let mut output = [0_u32; 2];
 
-    // The empty source is already known to be at EOF; this method does not read it.
+    // The empty source is already known to be at EOF; this method does not read
+    // it.
     let progress = input
         .transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, 1)
         .unwrap();

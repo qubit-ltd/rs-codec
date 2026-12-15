@@ -3,7 +3,7 @@
 [![Rust CI](https://github.com/qubit-ltd/rs-codec/actions/workflows/ci.yml/badge.svg)](https://github.com/qubit-ltd/rs-codec/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://qubit-ltd.github.io/rs-codec/coverage-badge.json)](https://qubit-ltd.github.io/rs-codec/coverage/)
 [![Crates.io](https://img.shields.io/crates/v/qubit-codec.svg?color=blue)](https://crates.io/crates/qubit-codec)
-[![Rust](https://img.shields.io/badge/rust-1.94+-blue.svg?logo=rust)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.100.1+-blue.svg?logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![English Document](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 
@@ -25,7 +25,7 @@ hooks。若每一层各自处理下标、容量上界、进度和 reset/finish �
 
 ```toml
 [dependencies]
-qubit-codec = "0.17"
+qubit-codec = "^0.18"
 ```
 
 默认 feature 集为空。通用 Serde JSON value codec 使用 `json`；`qubit-io` 缓冲 bridge 使用
@@ -34,18 +34,18 @@ qubit-codec = "0.17"
 
 ```toml
 [dependencies]
-qubit-io = "0.19"
-qubit-codec = { version = "0.17", features = ["io"] }
+qubit-io = "^0.20"
+qubit-codec = { version = "^0.18", features = ["io"] }
 ```
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["registry"] }
+qubit-codec = { version = "^0.18", features = ["registry"] }
 ```
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["json"] }
+qubit-codec = { version = "^0.18", features = ["json"] }
 ```
 
 启用 `json` 后，可将 Serde value 编码为 JSON 字符串或字节，并从完整 JSON 输入解码：

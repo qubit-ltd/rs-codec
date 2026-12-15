@@ -9,6 +9,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -759,7 +760,7 @@ fn test_async_transcode_wake_latest_drain_waker() {
     let (a, b, wa, wb) = latest_contexts();
     let mut ca = Context::from_waker(&wa);
     let mut cb = Context::from_waker(&wb);
-    let mut future = Box::pin(output.drain_async());
+    let mut future = pin!(output.drain_async());
     assert!(matches!(future.as_mut().poll(&mut ca), Poll::Pending));
     assert!(matches!(future.as_mut().poll(&mut cb), Poll::Pending));
     sink.release();
@@ -775,7 +776,7 @@ fn test_async_transcode_wake_latest_flush_waker() {
     let (a, b, wa, wb) = latest_contexts();
     let mut ca = Context::from_waker(&wa);
     let mut cb = Context::from_waker(&wb);
-    let mut future = Box::pin(output.flush_async());
+    let mut future = pin!(output.flush_async());
     assert!(matches!(future.as_mut().poll(&mut ca), Poll::Pending));
     assert!(matches!(future.as_mut().poll(&mut cb), Poll::Pending));
     sink.release();

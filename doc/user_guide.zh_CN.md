@@ -2,7 +2,7 @@
 
 [中文 README](../README.zh_CN.md) · [English user guide](user_guide.md) · [API 文档](https://docs.rs/qubit-codec)
 
-本文适用于 `qubit-codec` 0.17，要求 Rust 1.94 或更高版本。它面向需要在本地保留格式规则、同时复用容量规划、生命周期和流式转换机制的编解码器库与适配器库作者。若你只想直接使用现成的 hex、Base64 或字符集实现，应选用对应的领域库，而不是本库。读到[检查转换结果](#检查转换结果)，就能发布一个返回自有输出或写入调用方缓冲区的定宽 `Codec`；后续章节按需介绍增量流、生命周期解码、策略钩子、可选 I/O 接口以及 `registry` 功能。
+本文适用于 `qubit-codec` ^0.18，要求 Rust 1.100.1 或更高版本。它面向需要在本地保留格式规则、同时复用容量规划、生命周期和流式转换机制的编解码器库与适配器库作者。若你只想直接使用现成的 hex、Base64 或字符集实现，应选用对应的领域库，而不是本库。读到[检查转换结果](#检查转换结果)，就能发布一个返回自有输出或写入调用方缓冲区的定宽 `Codec`；后续章节按需介绍增量流、生命周期解码、策略钩子、可选 I/O 接口以及 `registry` 功能。
 
 ## 目录
 
@@ -25,7 +25,7 @@
 - [接入缓冲 I/O](#接入缓冲-io)
 - [在链接期注册 codec 供运行时查找](#在链接期注册-codec-供运行时查找)
   - [构造不依赖全局注册的局部注册表](#构造不依赖全局注册的局部注册表)
-  - [从 0.16 升级 registry 消费者到 0.17](#从-016-升级-registry-消费者到-017)
+  - [升级 registry 消费者到 ^0.18](#升级-registry-消费者到-018)
 - [错误、诊断与排障](#错误诊断与排障)
 - [边界与实践清单](#边界与实践清单)
 - [延伸阅读](#延伸阅读)
@@ -410,8 +410,8 @@ assert_eq!(b"A?", &output[..written + finished]);
 
 ```toml
 [dependencies]
-qubit-io = "0.19"
-qubit-codec = { version = "0.17", features = ["io"] }
+qubit-io = "^0.20"
+qubit-codec = { version = "^0.18", features = ["io"] }
 ```
 
 `TranscodeDecodeInput` 与 `TranscodeEncodeOutput` 对接缓冲式 `qubit-io` trait。refill 确认 EOF 后，达到 codec 最低长度的尾部先交给 `decode_eof`；只有仍不完整才进入 hook。同步 `transcode` 在仍有目标容量且继续驱动到 EOF 时会调用 `transcode_eof`；如果 unread buffer 已空，就传入空输入，让 decoder 处理内部保留状态。显式逐步驱动时，`transcode_eof_step` 只要目标容量非零，也会把空输入交给 decoder。`rs-codec-misc` 的 percent codec 会在此时把末尾 `%` 或 `%A` 解释为畸形转义：bridge 决定何时输入结束，格式 codec 决定尾部含义。
@@ -531,7 +531,7 @@ fn mapped_source(error: &Error) -> Option<&Error> {
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["registry"] }
+qubit-codec = { version = "^0.18", features = ["registry"] }
 ```
 
 为固定 value 类型成对实现 `ValueEncoder` 与 `ValueDecoder` 后注册。字符串 wire 与字节 wire 使用不同的 codec 类型与注册宏，各自进入独立的进程级注册表；同一 `ValueCodecId` 可以同时出现在两张表中。
@@ -723,9 +723,9 @@ assert_eq!(42, *value);
 
 注册 codec 的关联错误必须实现 `Error + Send + Sync + 'static`，这样执行错误才能在线程间保留原始 source。成功解码值仍返回 `Box<dyn Any>`；这个约束不代表整个 decode 结果都能跨线程传递。直接调用 `ValueEncoder` 和 `ValueDecoder` 不受影响；registry descriptor 构造器要求错误类型满足线程安全约束。
 
-### 从 0.16 升级 registry 消费者到 0.17
+### 升级 registry 消费者到 ^0.18
 
-凡是需要交换 `ValueCodecId`、registration、descriptor 或 registry 类型的 crate，都应统一依赖 `qubit-codec = "0.17"`。Cargo 可以同时编译 0.16 和 0.17，但两版的 Rust 类型与进程级 inventory 相互独立：通过 0.17 注册的 codec 不会出现在 0.16 的 registry 中。若泛型集成对外暴露已注册 codec 的错误类型，应把 bound 更新为 `Error + Send + Sync + 'static`；也可以在该集成边界转换不满足条件的错误。使用缓冲 I/O adapter 的 crate 也要在同一份 0.17 依赖上启用 `io` feature。
+凡是需要交换 `ValueCodecId`、registration、descriptor 或 registry 类型的 crate，都应统一依赖 `qubit-codec = "^0.18"`。Cargo 可以同时编译 0.16、0.17 与 ^0.18，但不同主次版本的 Rust 类型与进程级 inventory 相互独立：通过 ^0.18 注册的 codec 不会出现在 0.16 或 0.17 的 registry 中。若从 0.16 升级且泛型集成对外暴露已注册 codec 的错误类型，还应把 bound 更新为 `Error + Send + Sync + 'static`；也可以在该集成边界转换不满足条件的错误。使用缓冲 I/O adapter 的 crate 也要在同一份 ^0.18 依赖上启用 `io` feature。
 
 ## 错误、诊断与排障
 

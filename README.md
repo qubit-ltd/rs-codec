@@ -3,7 +3,7 @@
 [![Rust CI](https://github.com/qubit-ltd/rs-codec/actions/workflows/ci.yml/badge.svg)](https://github.com/qubit-ltd/rs-codec/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://qubit-ltd.github.io/rs-codec/coverage-badge.json)](https://qubit-ltd.github.io/rs-codec/coverage/)
 [![Crates.io](https://img.shields.io/crates/v/qubit-codec.svg?color=blue)](https://crates.io/crates/qubit-codec)
-[![Rust](https://img.shields.io/badge/rust-1.94+-blue.svg?logo=rust)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.100.1+-blue.svg?logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![中文文档](https://img.shields.io/badge/文档-中文版-blue.svg)](README.zh_CN.md)
 
@@ -29,7 +29,7 @@ buffer use `CodecTranscodeEncoder` without duplicating bound arithmetic.
 
 ```toml
 [dependencies]
-qubit-codec = "0.17"
+qubit-codec = "^0.18"
 ```
 
 The default feature set is empty. Enable `json` for generic Serde JSON value
@@ -39,18 +39,18 @@ value codec registration and the `register_value_string_codec!` /
 
 ```toml
 [dependencies]
-qubit-io = "0.19"
-qubit-codec = { version = "0.17", features = ["io"] }
+qubit-io = "^0.20"
+qubit-codec = { version = "^0.18", features = ["io"] }
 ```
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["registry"] }
+qubit-codec = { version = "^0.18", features = ["registry"] }
 ```
 
 ```toml
 [dependencies]
-qubit-codec = { version = "0.17", features = ["json"] }
+qubit-codec = { version = "^0.18", features = ["json"] }
 ```
 
 With `json`, the generic codecs encode and decode complete JSON values as

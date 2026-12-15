@@ -461,9 +461,10 @@ fn drive_engine(payload: &[u8], ends: &[usize], mut engine: PartitionEngine) -> 
                         }
                     }
                     TranscodeStatus::NeedOutput { required, .. } => {
-                        // Keep the current visible input, cursor, and EOF state;
-                        // retry only after the next bounded driver iteration
-                        // has committed this progress and supplied `required`.
+                        // Keep the current visible input, cursor, and EOF
+                        // state; retry only after the next bounded driver
+                        // iteration has committed this progress and supplied
+                        // `required`.
                         next_window_override = Some(required.get());
                     }
                 }
@@ -731,7 +732,8 @@ fn test_partition_incomplete_eof_policies() {
 
 #[test]
 fn test_partition_empty_input_and_lifecycle() {
-    // Empty input still drives reset/finish and explicitly drains lifecycle output.
+    // Empty input still drives reset/finish and explicitly drains lifecycle
+    // output.
     let (empty, _) = drive(
         &[],
         &[],
@@ -753,8 +755,8 @@ fn test_partition_empty_input_and_lifecycle() {
     assert_eq!(progress.written(), 0);
     assert_eq!(no_markers.finish(&mut no_marker_scratch, 0).unwrap(), 0);
 
-    // A decoded value retained by backpressure is drained by an empty visible-input
-    // call.
+    // A decoded value retained by backpressure is drained by an empty
+    // visible-input call.
     let mut draining = engine(InvalidMode::Reject, IncompleteMode::Reject, UnencodableMode::Reject);
     let mut lifecycle = [0; 2];
     assert_eq!(draining.reset(&mut lifecycle, 0).unwrap(), 1);
