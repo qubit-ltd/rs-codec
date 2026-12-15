@@ -165,8 +165,10 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the wrapped codec reports a consumed unit count larger than
-    /// the input slice length or [`Codec::MAX_DECODE_UNITS_PER_VALUE`].
+    /// Panics when the wrapped codec reports an incomplete-input requirement
+    /// that does not exceed the input length or exceeds
+    /// [`Codec::MAX_DECODE_UNITS_PER_VALUE`], or reports a consumed unit count
+    /// larger than the input slice length or that maximum.
     pub fn decode(&mut self, input: &[C::Unit]) -> Result<C::Value, TranscodeDecodeErrorOf<C>> {
         TranscodeFailure::ensure_no_decode_lifecycle_output::<C>()?;
         let (value, reset_written, finish_written) =
@@ -198,8 +200,8 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the wrapped codec violates its declared reset, decode, or
-    /// finish bounds.
+    /// Panics when the wrapped codec reports an invalid incomplete-input
+    /// requirement or violates its declared reset, decode, or finish bounds.
     pub fn decode_lifecycle(
         &mut self,
         input: &[C::Unit],
@@ -254,8 +256,8 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the wrapped codec violates its declared reset, decode, or
-    /// finish bounds.
+    /// Panics when the wrapped codec reports an invalid incomplete-input
+    /// requirement or violates its declared reset, decode, or finish bounds.
     pub fn decode_lifecycle_with_scratch(
         &mut self,
         input: &[C::Unit],
@@ -294,7 +296,8 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the codec reports consumption beyond its bounds or the input.
+    /// Panics if the codec reports an invalid incomplete-input requirement or
+    /// consumption beyond its bounds or the input.
     #[inline]
     fn decode(&mut self, input: &[C::Unit]) -> Result<Self::Output, Self::Error> {
         self.decode(input)

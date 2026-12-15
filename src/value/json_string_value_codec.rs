@@ -7,6 +7,7 @@
 // =============================================================================
 //! Bidirectional Serde JSON string codec for one owned value.
 
+use core::fmt;
 use core::marker::PhantomData;
 
 use serde::Serialize;
@@ -41,10 +42,30 @@ use super::ValueEncoder;
 /// assert_eq!(codec.decode(r#""hello""#).unwrap(), "hello");
 /// ```
 #[must_use]
-#[derive(Debug)]
 pub struct JsonStringValueCodec<T> {
     /// Associates the codec with `T` without retaining a value.
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn(&T) -> T>,
+}
+
+/// Formats this stateless JSON marker without imposing bounds on its value
+/// type.
+impl<T> fmt::Debug for JsonStringValueCodec<T> {
+    /// Writes the marker type name to the formatter.
+    ///
+    /// # Parameters
+    ///
+    /// - `formatter`: Destination and formatting options.
+    ///
+    /// # Returns
+    ///
+    /// Unit on successful formatting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the marker name fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("JsonStringValueCodec").finish()
+    }
 }
 
 impl<T> Copy for JsonStringValueCodec<T> {}

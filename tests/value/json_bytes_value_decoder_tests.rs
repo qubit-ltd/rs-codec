@@ -91,3 +91,13 @@ fn test_json_bytes_utf8_decoder_target_controls_validation() {
     assert_eq!(vec![0xff], output.0);
     assert!(JsonBytesValueDecoder::<String>::new().decode(input).is_err());
 }
+
+#[allow(dead_code)]
+struct NonSendSyncNonDebug(std::rc::Rc<()>);
+
+fn assert_send_sync_debug<T: Send + Sync + core::fmt::Debug>() {}
+
+#[test]
+fn test_marker_is_send_sync_debug_without_value_trait_bounds() {
+    assert_send_sync_debug::<JsonBytesValueDecoder<NonSendSyncNonDebug>>();
+}
