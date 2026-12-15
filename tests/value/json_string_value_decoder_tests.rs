@@ -68,3 +68,13 @@ fn test_rejects_malformed_json() {
         .decode("{not-json")
         .expect_err("malformed JSON should fail");
 }
+
+#[allow(dead_code)]
+struct NonSendSyncNonDebug(std::rc::Rc<()>);
+
+fn assert_send_sync_debug<T: Send + Sync + core::fmt::Debug>() {}
+
+#[test]
+fn test_marker_is_send_sync_debug_without_value_trait_bounds() {
+    assert_send_sync_debug::<JsonStringValueDecoder<NonSendSyncNonDebug>>();
+}

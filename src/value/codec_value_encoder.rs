@@ -17,6 +17,7 @@ use crate::Codec;
 use crate::TranscodeEncodeErrorOf;
 use crate::TranscodeFailure;
 use crate::codec::assert_unit_bounds;
+use crate::value::codec_value_lifecycle::VecTruncateGuard;
 use crate::value::codec_value_lifecycle::encode_complete_value_into_reserved;
 use crate::value::codec_value_lifecycle::max_complete_encode_units;
 
@@ -184,16 +185,19 @@ where
             .ok_or(CapacityError::OutputLengthOverflow)?;
         try_reserve_vec(output, units).map_err(|_| TranscodeFailure::allocation_failed())?;
         output.resize_with(target_len, C::Unit::default);
+        let mut guard = VecTruncateGuard {
+            output,
+            original_len,
+            active: true,
+        };
 
-        match encode_complete_value_into_reserved(&mut self.codec, input, output, original_len, units) {
+        match encode_complete_value_into_reserved(&mut self.codec, input, guard.output, original_len, units) {
             Ok(written) => {
-                output.truncate(original_len + written);
+                guard.active = false;
+                guard.output.truncate(original_len + written);
                 Ok(written)
             }
-            Err(error) => {
-                output.truncate(original_len);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 }

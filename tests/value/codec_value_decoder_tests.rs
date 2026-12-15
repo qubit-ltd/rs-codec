@@ -1133,3 +1133,59 @@ fn test_codec_value_decoder_uses_eof_specialization() {
         .expect_err("the ordinary decode entry must report an incomplete prefix");
     assert_eq!(Some(core::num::NonZeroUsize::new(2).unwrap()), failure.required_total());
 }
+
+struct InvalidIncompleteEofCodec {
+    required_total: NonZeroUsize,
+}
+
+impl Codec for InvalidIncompleteEofCodec {
+    type Value = u8;
+    type Unit = u8;
+    type DecodeError = Infallible;
+    type EncodeError = Infallible;
+
+    const MIN_UNITS_PER_VALUE: usize = 1;
+    const MAX_ENCODE_UNITS_PER_VALUE: usize = 1;
+    const MAX_DECODE_UNITS_PER_VALUE: usize = 1;
+
+    unsafe fn decode(
+        &mut self,
+        _input: &[u8],
+        _input_index: usize,
+    ) -> Result<(u8, NonZeroUsize), codec::DecodeFailure<Self::DecodeError>> {
+        Err(codec::DecodeFailure::incomplete(self.required_total))
+    }
+
+    unsafe fn decode_eof(
+        &mut self,
+        _input: &[u8],
+        _input_index: usize,
+    ) -> Result<(u8, NonZeroUsize), codec::DecodeFailure<Self::DecodeError>> {
+        Err(codec::DecodeFailure::incomplete(self.required_total))
+    }
+
+    unsafe fn encode(
+        &mut self,
+        _value: &u8,
+        _output: &mut [u8],
+        _output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
+        Ok(0)
+    }
+}
+
+#[test]
+#[should_panic(expected = "Codec::decode_eof reported Incomplete without requiring more input")]
+fn test_codec_value_decoder_panics_when_eof_incomplete_does_not_require_more_input() {
+    let required_total = NonZeroUsize::new(1).unwrap();
+    let mut decoder = CodecValueDecoder::new(InvalidIncompleteEofCodec { required_total });
+    let _ = decoder.decode(&[7]);
+}
+
+#[test]
+#[should_panic(expected = "Codec::decode_eof required more units than Codec::MAX_DECODE_UNITS_PER_VALUE")]
+fn test_codec_value_decoder_panics_when_eof_incomplete_exceeds_decode_maximum() {
+    let required_total = NonZeroUsize::new(2).unwrap();
+    let mut decoder = CodecValueDecoder::new(InvalidIncompleteEofCodec { required_total });
+    let _ = decoder.decode(&[7]);
+}

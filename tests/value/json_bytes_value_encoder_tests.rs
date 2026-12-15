@@ -113,3 +113,13 @@ fn test_default_and_new_encoders_agree() {
     assert_eq!(from_new, from_default);
     assert_eq!(from_default, br#"{"name":"epsilon","count":8}"#);
 }
+
+#[allow(dead_code)]
+struct NonSendSyncNonDebug(std::rc::Rc<()>);
+
+fn assert_send_sync_debug<T: Send + Sync + core::fmt::Debug>() {}
+
+#[test]
+fn test_marker_is_send_sync_debug_without_value_trait_bounds() {
+    assert_send_sync_debug::<JsonBytesValueEncoder<NonSendSyncNonDebug>>();
+}

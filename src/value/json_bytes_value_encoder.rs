@@ -7,6 +7,7 @@
 // =============================================================================
 //! Serde JSON bytes encoder for one owned value.
 
+use core::fmt;
 use core::marker::PhantomData;
 
 use serde::Serialize;
@@ -41,10 +42,30 @@ use super::ValueEncoder;
 /// assert_eq!(json, br#"{"x":1,"y":2}"#);
 /// ```
 #[must_use]
-#[derive(Debug)]
 pub struct JsonBytesValueEncoder<T> {
     /// Associates the encoder with `T` without retaining a source value.
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn(&T)>,
+}
+
+/// Formats this stateless JSON marker without imposing bounds on its value
+/// type.
+impl<T> fmt::Debug for JsonBytesValueEncoder<T> {
+    /// Writes the marker type name to the formatter.
+    ///
+    /// # Parameters
+    ///
+    /// - `formatter`: Destination and formatting options.
+    ///
+    /// # Returns
+    ///
+    /// Unit on successful formatting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the marker name fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("JsonBytesValueEncoder").finish()
+    }
 }
 
 impl<T> Copy for JsonBytesValueEncoder<T> {}

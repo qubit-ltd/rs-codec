@@ -19,6 +19,38 @@ use qubit_codec::TranscodeFailure;
 use qubit_codec::ValueEncoder;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct PanickingEncodeCodec;
+
+impl Codec for PanickingEncodeCodec {
+    type Value = u8;
+    type Unit = u8;
+    type DecodeError = Infallible;
+    type EncodeError = Infallible;
+
+    const MIN_UNITS_PER_VALUE: usize = 1;
+    const MAX_ENCODE_UNITS_PER_VALUE: usize = 1;
+    const MAX_DECODE_UNITS_PER_VALUE: usize = 1;
+
+    unsafe fn decode(
+        &mut self,
+        input: &[u8],
+        input_index: usize,
+    ) -> Result<(u8, NonZeroUsize), DecodeFailure<Self::DecodeError>> {
+        Ok((input[input_index], NonZeroUsize::MIN))
+    }
+
+    unsafe fn encode(
+        &mut self,
+        _value: &u8,
+        output: &mut [u8],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
+        output[output_index] = 0xfe;
+        panic!("codec encode panic");
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PairByteCodec;
 
 impl Codec for PairByteCodec {
@@ -900,4 +932,17 @@ fn test_codec_value_encoder_propagates_encode_finish_error() {
         CodecValueEncoder::<FinishFailLifecycleCodec>::new(FinishFailLifecycleCodec { fail_finish: false });
     let output = ValueEncoder::<u8>::encode(&mut encoder, &7).expect("successful finish mode should encode");
     assert_eq!(vec![7, 0xff], output);
+}
+
+#[test]
+fn test_codec_value_encoder_encode_into_truncates_after_panic() {
+    let mut encoder = CodecValueEncoder::new(PanickingEncodeCodec);
+    let mut output = vec![0xaa, 0xbb];
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = encoder.encode_into(&7, &mut output);
+    }));
+
+    assert!(panic.is_err());
+    assert_eq!(vec![0xaa, 0xbb], output);
 }
