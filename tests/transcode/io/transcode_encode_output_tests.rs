@@ -1864,6 +1864,64 @@ fn test_buffered_encode_output_finish_to_buffer_defers_delivery() {
 }
 
 #[test]
+fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
+    let output = UnitOutput {
+        fail_write: true,
+        ..UnitOutput::default()
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(output, 1);
+    let (units, index, _) = output.spare_raw_parts_mut();
+    units[index] = 0x11;
+    // SAFETY: The spare unit above was initialized.
+    unsafe { output.advance(1) };
+    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+
+    let mut encoder = FinishEncoder::default();
+    let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
+    let result = catch_unwind(AssertUnwindSafe(|| output.finish_to_buffer(&mut encoder, &mut mapper)));
+    let error = result
+        .expect("indeterminate finish must return an error, not panic")
+        .expect_err("must reject indeterminate recovery");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert!(!encoder.finished, "encoder.finish must not run");
+
+    let (_inner, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Indeterminate(pending) = recovery else {
+        panic!("failed sink output must remain indeterminate");
+    };
+    assert_eq!(&[0x11], pending.readable());
+}
+
+#[test]
+fn test_finish_returns_error_for_indeterminate_output() {
+    let output = UnitOutput {
+        fail_write: true,
+        ..UnitOutput::default()
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(output, 1);
+    let (units, index, _) = output.spare_raw_parts_mut();
+    units[index] = 0x11;
+    // SAFETY: The spare unit above was initialized.
+    unsafe { output.advance(1) };
+    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+
+    let mut encoder = FinishEncoder::default();
+    let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
+    let result = catch_unwind(AssertUnwindSafe(|| output.finish(&mut encoder, &mut mapper)));
+    let error = result
+        .expect("indeterminate finish must return an error, not panic")
+        .expect_err("must reject indeterminate recovery");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert!(!encoder.finished, "encoder.finish must not run");
+
+    let (_inner, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Indeterminate(pending) = recovery else {
+        panic!("failed sink output must remain indeterminate");
+    };
+    assert_eq!(&[0x11], pending.readable());
+}
+
+#[test]
 #[should_panic(expected = "finish wrote beyond its bound")]
 fn test_buffered_encode_output_finish_panics_when_encoder_overreports_bound() {
     let output = UnitOutput::default();
