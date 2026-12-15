@@ -58,8 +58,9 @@ where
     /// Reads one decoded value after codec lifecycle reset completed.
     ///
     /// The driver fills the shared buffer until the codec minimum is
-    /// available, retries after an incomplete report, and switches to
-    /// `Codec::decode_eof` once the underlying input is exhausted.
+    /// available and retries after an incomplete report. It invokes
+    /// `Codec::decode_eof` only after an incomplete streaming decode and a
+    /// refill that confirms EOF.
     ///
     /// # Type Parameters
     ///
@@ -102,22 +103,24 @@ where
             .try_reserve_capacity(min_units_per_value)
             .map_err(allocation_error)?;
         loop {
-            let (available, end_of_input) = self.prepare_buffered_window(min_units_per_value, max_units_per_value)?;
+            let Some(available) = self.prepare_buffered_window(min_units_per_value, max_units_per_value)? else {
+                return Err(Error::new(ErrorKind::UnexpectedEof, "failed to decode complete value"));
+            };
             let units = &self.input.unread()[..available];
             debug_assert!(units.len() >= min_units_per_value);
-            let decode_result = Self::decode_window(codec, units, end_of_input);
+            let decode_result = Self::decode_window(codec, units);
             match decode_result {
                 Ok((value, consumed)) => {
                     return self.accept(value, consumed, available);
                 }
-                Err(DecodeFailure::Incomplete { source, required_total }) => {
+                Err(DecodeFailure::Incomplete {
+                    source: _,
+                    required_total,
+                }) => {
                     assert!(
                         required_total.get() <= C::MAX_DECODE_UNITS_PER_VALUE,
                         "Codec::decode incomplete required_total exceeded Codec::MAX_DECODE_UNITS_PER_VALUE",
                     );
-                    if end_of_input {
-                        return self.handle_eof_incomplete::<C, M>(source, required_total, map_error);
-                    }
                     if !self.refill_after_incomplete(required_total, available)? {
                         return self.retry_decode_at_eof::<C, M>(codec, map_error);
                     }
@@ -129,7 +132,7 @@ where
         }
     }
 
-    /// Decodes the prepared window using the entry point selected by EOF state.
+    /// Decodes the prepared window using the streaming entry point.
     ///
     /// # Type Parameters
     ///
@@ -140,7 +143,6 @@ where
     ///
     /// - `codec`: Codec that decodes the prepared unit window.
     /// - `units`: Readable units starting at the current value boundary.
-    /// - `end_of_input`: Whether the underlying input has been exhausted.
     ///
     /// # Returns
     ///
@@ -148,20 +150,13 @@ where
     fn decode_window<C>(
         codec: &mut C,
         units: &[I::Item],
-        end_of_input: bool,
     ) -> core::result::Result<(C::Value, NonZeroUsize), DecodeFailure<C::DecodeError>>
     where
         C: Codec<Unit = I::Item>,
     {
         // SAFETY: the caller prepared at least the codec minimum number of
-        // readable units, satisfying either decode entry point's preconditions.
-        unsafe {
-            if end_of_input {
-                codec.decode_eof(units, 0)
-            } else {
-                codec.decode(units, 0)
-            }
-        }
+        // readable units, satisfying the streaming decode precondition.
+        unsafe { codec.decode(units, 0) }
     }
 
     /// Retries decoding with EOF semantics after refill reports exhaustion.
@@ -218,9 +213,8 @@ where
     ///
     /// # Returns
     ///
-    /// Returns the number of leading unread units the codec may read together
-    /// with whether the underlying input is exhausted, which selects
-    /// `Codec::decode` or `Codec::decode_eof`.
+    /// Returns the number of leading unread units the codec may read, or
+    /// `None` when the input is empty at EOF.
     ///
     /// # Errors
     ///
@@ -231,21 +225,19 @@ where
         &mut self,
         min_units_per_value: usize,
         max_units_per_value: usize,
-    ) -> Result<(usize, bool)> {
-        let mut end_of_input = false;
+    ) -> Result<Option<usize>> {
         let available = self.input.unread_len();
         if available < min_units_per_value && !self.input.fill_until(min_units_per_value)? {
-            end_of_input = true;
-        }
-        if self.input.unread_len() < min_units_per_value {
             let available = self.input.unread_len();
-            // SAFETY: `available` is the current unread length.
-            unsafe {
-                self.input.consume(available);
+            if available == 0 {
+                return Ok(None);
             }
+            // SAFETY: `available` is the current unread length.
+            unsafe { self.input.consume(available) };
             return Err(Error::new(ErrorKind::UnexpectedEof, "failed to decode complete value"));
         }
-        Ok((self.input.unread_len().min(max_units_per_value), end_of_input))
+        debug_assert!(self.input.unread_len() >= min_units_per_value);
+        Ok(Some(self.input.unread_len().min(max_units_per_value)))
     }
 
     /// Accepts a decoded value and consumes its source units.
