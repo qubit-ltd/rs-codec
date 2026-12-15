@@ -390,15 +390,18 @@ fn test_eof_tail_failed_seek_requires_position_recovery() {
         ErrorKind::BrokenPipe,
         input.seek(SeekFrom::Start(0)).unwrap_err().kind()
     );
-    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
     assert!(input.unread().is_empty());
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
     assert_eq!(
-        0,
-        input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap()
+        ErrorKind::InvalidData,
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 1, 2)
+            .unwrap_err()
+            .kind()
     );
-    assert_eq!(decoder.calls, ["ordinary", "eof", "eof"]);
+    assert_eq!(decoder.calls, ["ordinary", "eof"]);
 }
 
 #[test]

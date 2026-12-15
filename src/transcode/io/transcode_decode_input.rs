@@ -1001,9 +1001,10 @@ impl<I> TranscodeDecodeInput<I>
 where
     I: SeekableByteInput,
 {
-    /// Seeks the wrapped byte input and discards buffered bytes after success.
-    /// A successful seek clears a pending EOF retry boundary; a failed seek
-    /// preserves it. This adapter stores no decoder-internal state.
+    /// Seeks the wrapped byte input. The wrapped input may discard buffered
+    /// bytes even when the seek fails. Any seek call clears a pending EOF retry
+    /// boundary so a later transcode cannot bypass a buffered-position error.
+    /// This adapter stores no decoder-internal state.
     ///
     /// # Parameters
     ///
@@ -1018,9 +1019,8 @@ where
     /// Returns seek errors from the wrapped input.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
-        let position = self.input.seek_to(position)?;
         self.eof_retry_pending = false;
-        Ok(position)
+        self.input.seek_to(position)
     }
 }
 
