@@ -13,6 +13,7 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::pin::Pin;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -830,7 +831,7 @@ fn test_async_transcode_wake_latest_refill_waker() {
     let wb = Waker::from(b.clone());
     let mut ca = Context::from_waker(&wa);
     let mut cb = Context::from_waker(&wb);
-    let mut future = Box::pin(input.fill_more_async());
+    let mut future = pin!(input.fill_more_async());
     assert!(matches!(future.as_mut().poll(&mut ca), Poll::Pending));
     assert!(matches!(future.as_mut().poll(&mut cb), Poll::Pending));
     source.release();

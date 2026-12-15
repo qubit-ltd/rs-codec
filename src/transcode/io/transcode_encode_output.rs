@@ -272,8 +272,9 @@ where
     ///
     /// This method does not call [`Self::flush`] and performs no I/O. `Pending`
     /// units were not reported as written and may be retried. `Indeterminate`
-    /// means an inner write panicked and may have produced an external prefix;
-    /// do not replay it automatically.
+    /// means an inner I/O call unwound, a write returned a non-`Interrupted`
+    /// error, or a write reported an impossible count, so external effects may
+    /// have occurred; do not replay retained units automatically.
     ///
     /// # Returns
     ///

@@ -87,7 +87,7 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "qubit-codec") | .version' | cut -d. -f1,2)
           version_regex=${version//./\\.}
           for readme in README.md README.zh_CN.md; do
-            if grep -En 'qubit-codec[[:space:]]*=[[:space:]]*("|[{][^}]*version[[:space:]]*=[[:space:]]*")' "$readme" | grep -Ev "(\"$version_regex\"|version[[:space:]]*=[[:space:]]*\"$version_regex\")"; then
+            if grep -En 'qubit-codec[[:space:]]*=[[:space:]]*("|[{][^}]*version[[:space:]]*=[[:space:]]*")' "$readme" | grep -Ev "(\"\^?$version_regex\"|version[[:space:]]*=[[:space:]]*\"\^?$version_regex\")"; then
               echo "README dependency version does not match $version" >&2
               exit 1
             fi

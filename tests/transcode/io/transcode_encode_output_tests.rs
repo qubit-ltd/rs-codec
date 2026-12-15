@@ -480,8 +480,8 @@ fn test_encode_error_commit_boundary_sink_failure_keeps_old_pending() {
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert_eq!(0, encoder.calls);
     let (_inner, recovery) = output.into_parts();
-    let BufferedOutputRecovery::Pending(pending) = recovery else {
-        panic!("failed sink write must retain pending units");
+    let BufferedOutputRecovery::Indeterminate(pending) = recovery else {
+        panic!("non-interrupted sink write failure must retain pending units as indeterminate");
     };
     assert_eq!(&[0x11], pending.readable());
 }

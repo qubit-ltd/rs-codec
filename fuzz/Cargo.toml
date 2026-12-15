@@ -12,8 +12,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "^0.4"
-qubit-utils = "^0.3"
-qubit-codec = { features = ["io"] , version = "^0.17", path = "../" }
+qubit-utils = "^0.4"
+qubit-codec = { features = ["io"] , version = "^0.18", path = "../" }
 
 [[bin]]
 name = "transcode_encode_output_lifecycle"

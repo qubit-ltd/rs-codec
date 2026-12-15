@@ -890,7 +890,8 @@ where
                 let output_index = state.output_cursor();
                 let output = state.output_mut();
                 let (outcome, _) = self.decode_one(input, context, true, |value, _input_index| {
-                    // SAFETY: The empty-output check above proved this slot writable.
+                    // SAFETY: The empty-output check above proved this slot
+                    // writable.
                     unsafe {
                         *output.get_unchecked_mut(output_index) = value;
                     }
