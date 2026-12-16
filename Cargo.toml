@@ -28,6 +28,13 @@ include = [
 members = ["."]
 resolver = "3"
 
+[workspace.metadata.rs-infra]
+verify-path-dependency-branches = true
+
+[workspace.metadata.rs-infra.path-dependencies."../rs-io"]
+git = "https://github.com/qubit-ltd/rs-io.git"
+branch = "dev-starfish"
+
 [package.metadata.rs-infra]
 miri = true
 
@@ -47,7 +54,7 @@ serde_json = { version = "^1.0", optional = true, default-features = false, feat
 thiserror = "^2.0"
 
 qubit-utils = "^0.4"
-qubit-io = { version = "^0.20", optional = true }
+qubit-io = { version = "^0.21", path = "../rs-io", optional = true }
 
 [dev-dependencies]
 criterion = { version = "^0.8", default-features = false }
