@@ -18,11 +18,12 @@ use std::task::Poll;
 
 use qubit_io::AsyncBufferedOutput;
 use qubit_io::AsyncOutput;
-use qubit_io::Buffer;
+use qubit_io::BufferedOutputRecovery;
 use qubit_utils::SliceRange;
 use qubit_utils::allocation_error;
 
 use super::internal::capacity_error_to_invalid_data;
+use super::internal::transfer_error_to_io;
 use super::internal::validate_encode_progress;
 use crate::TranscodeEncoder;
 use crate::TranscodeProgress;
@@ -88,11 +89,11 @@ use crate::Transcoder;
 ///     type Item = u8;
 ///     unsafe fn poll_write_unchecked(
 ///         self: Pin<&mut Self>, _: &mut Context<'_>, units: &[u8], index: usize, count: usize,
-///     ) -> Poll<Result<usize>> {
+///     ) -> Poll<qubit_io::TransferResult<usize>> {
 ///         self.get_mut().bytes.extend_from_slice(&units[index..index + count]);
 ///         Poll::Ready(Ok(count))
 ///     }
-///     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<()>> {
+///     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<qubit_io::TransferResult<()>> {
 ///         self.get_mut().flushes += 1;
 ///         Poll::Ready(Ok(()))
 ///     }
@@ -116,7 +117,7 @@ use crate::Transcoder;
 ///     assert_eq!(output.pending_len(), values.len());
 ///     output.flush_async().await?;
 ///     let (sink, pending) = output.into_parts();
-///     assert!(pending.is_empty());
+///     assert!(matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty()));
 ///     assert_eq!(sink.bytes, vec![1, 2, 3]);
 ///     assert_eq!(sink.flushes, 1);
 ///     Ok(())
@@ -215,7 +216,10 @@ where
     ///
     /// Panics if initializing the buffer requires `O::Item::default()` or
     /// `O::Item::clone()` and either operation panics.
-    pub fn try_with_capacity(inner: O, capacity: usize) -> std::result::Result<Self, TryReserveError> {
+    pub fn try_with_capacity(
+        inner: O,
+        capacity: usize,
+    ) -> std::result::Result<Self, TryReserveError> {
         Ok(Self {
             output: AsyncBufferedOutput::try_with_capacity(inner, capacity)?,
             required_spare: 1,
@@ -283,11 +287,13 @@ where
     ///
     /// # Returns
     ///
-    /// Returns the wrapped output and its pending unit buffer, assuming
-    /// wrapped I/O calls obey their normal return contracts.
-    #[must_use = "the returned output and pending buffer must be handled"]
+    /// Returns the wrapped output and its recovery state without flushing.
+    /// Match [`BufferedOutputRecovery::Pending`] to handle definitely
+    /// undelivered units. [`BufferedOutputRecovery::Indeterminate`] requires
+    /// reconciling external effects before replaying retained units.
+    #[must_use = "the returned output and recovery state must be handled"]
     #[inline]
-    pub fn into_parts(self) -> (O, Buffer<O::Item>) {
+    pub fn into_parts(self) -> (O, BufferedOutputRecovery<O::Item>) {
         self.output.into_parts()
     }
 }
@@ -309,7 +315,10 @@ where
     /// Returns output-delivery or flush errors from the wrapped output. A
     /// failed delivery retains every unit that was not accepted.
     pub async fn flush_async(&mut self) -> Result<()> {
-        self.output.flush_async().await
+        self.output
+            .flush_async()
+            .await
+            .map_err(transfer_error_to_io)
     }
 
     /// Delivers pending transcoded units without flushing the wrapped output.
@@ -324,7 +333,10 @@ where
     /// delivery retains every unit that was not accepted.
     pub async fn drain_async(&mut self) -> Result<()> {
         let capacity = self.output.capacity();
-        self.output.ensure_spare_capacity_async(capacity).await
+        self.output
+            .ensure_spare_capacity_async(capacity)
+            .await
+            .map_err(transfer_error_to_io)
     }
 
     /// Runs encoder reset and buffers its stream-prefix units.
@@ -354,16 +366,24 @@ where
     /// # Panics
     ///
     /// Panics when `encoder` writes more units than its declared reset bound.
-    pub async fn reset_async<E, M, Value>(&mut self, encoder: &mut E, map_error: &mut M) -> Result<()>
+    pub async fn reset_async<E, M, Value>(
+        &mut self,
+        encoder: &mut E,
+        map_error: &mut M,
+    ) -> Result<()>
     where
         E: Transcoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
     {
-        let required = encoder.max_reset_output_len().map_err(capacity_error_to_invalid_data)?;
+        let required = encoder
+            .max_reset_output_len()
+            .map_err(capacity_error_to_invalid_data)?;
         self.ensure_spare_capacity_async(required).await?;
         let (units, output_index, available) = self.output.spare_raw_parts_mut();
         debug_assert!(available >= required);
-        let written = encoder.reset(units, output_index).map_err(&mut *map_error)?;
+        let written = encoder
+            .reset(units, output_index)
+            .map_err(&mut *map_error)?;
         assert!(written <= required, "reset wrote beyond its bound");
         // SAFETY: `written` is bounded by the reserved spare range above.
         unsafe {
@@ -449,7 +469,7 @@ where
         }
         match Pin::new(&mut this.output).poll_ensure_spare_capacity(cx, required_spare) {
             Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(transfer_error_to_io(error))),
             Poll::Pending => return Poll::Pending,
         }
         let (units, output_index, available_output) = this.output.spare_raw_parts_mut();
@@ -457,7 +477,13 @@ where
             .transcode(input, input_index, units, output_index)
             .map_err(&mut *map_error)
             .and_then(|progress| {
-                validate_encode_progress(progress, input_index, count, output_index, available_output)
+                validate_encode_progress(
+                    progress,
+                    input_index,
+                    count,
+                    output_index,
+                    available_output,
+                )
             });
         let progress = match progress {
             Ok(progress) => progress,
@@ -468,14 +494,15 @@ where
         unsafe {
             this.output.advance(progress.written());
         }
-        this.required_spare = if let TranscodeStatus::NeedOutput { required, .. } = progress.status() {
-            required.get()
-        } else {
-            // `validate_encode_progress` rejects `NeedInput` before this
-            // point.
-            debug_assert!(progress.is_complete());
-            1
-        };
+        this.required_spare =
+            if let TranscodeStatus::NeedOutput { required, .. } = progress.status() {
+                required.get()
+            } else {
+                // `validate_encode_progress` rejects `NeedInput` before this
+                // point.
+                debug_assert!(progress.is_complete());
+                1
+            };
         Poll::Ready(Ok(progress))
     }
 
@@ -521,7 +548,10 @@ where
         E: TranscodeEncoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
     {
-        poll_fn(|cx| Pin::new(&mut *self).poll_transcode(cx, encoder, map_error, input, input_index, count)).await
+        poll_fn(|cx| {
+            Pin::new(&mut *self).poll_transcode(cx, encoder, map_error, input, input_index, count)
+        })
+        .await
     }
 
     /// Finishes the encoder and retains its final output for delivery.
@@ -552,7 +582,11 @@ where
     /// # Panics
     ///
     /// Panics when `encoder` writes more units than its declared finish bound.
-    pub async fn finish_async<E, M, Value>(&mut self, encoder: &mut E, map_error: &mut M) -> Result<()>
+    pub async fn finish_async<E, M, Value>(
+        &mut self,
+        encoder: &mut E,
+        map_error: &mut M,
+    ) -> Result<()>
     where
         E: Transcoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
@@ -563,7 +597,9 @@ where
         self.ensure_spare_capacity_async(required).await?;
         let (units, output_index, available) = self.output.spare_raw_parts_mut();
         debug_assert!(available >= required);
-        let written = encoder.finish(units, output_index).map_err(&mut *map_error)?;
+        let written = encoder
+            .finish(units, output_index)
+            .map_err(&mut *map_error)?;
         assert!(written <= required, "finish wrote beyond its bound");
         // SAFETY: `written` is bounded by the reserved spare range above.
         unsafe {
@@ -590,8 +626,13 @@ where
     /// Returns allocation or wrapped output errors; undelivered units remain
     /// buffered.
     async fn ensure_spare_capacity_async(&mut self, count: usize) -> Result<()> {
-        self.output.try_reserve_capacity(count).map_err(allocation_error)?;
-        self.output.ensure_spare_capacity_async(count).await
+        self.output
+            .try_reserve_capacity(count)
+            .map_err(allocation_error)?;
+        self.output
+            .ensure_spare_capacity_async(count)
+            .await
+            .map_err(transfer_error_to_io)
     }
 }
 

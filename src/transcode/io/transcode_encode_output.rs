@@ -26,7 +26,10 @@ use qubit_utils::SliceRange;
 use qubit_utils::allocation_error;
 
 use super::internal::capacity_error_to_invalid_data;
+use super::internal::is_zero_progress;
 use super::internal::map_encode_value_result;
+use super::internal::seek_error_to_io;
+use super::internal::transfer_error_to_io;
 use super::internal::validate_encode_progress;
 use crate::CapacityError;
 use crate::Codec;
@@ -274,8 +277,12 @@ where
     /// Panics if growing the buffer requires `O::Item::default()` or
     /// `O::Item::clone()` and either operation panics.
     pub fn ensure_spare_capacity(&mut self, count: usize) -> Result<()> {
-        self.output.try_reserve_capacity(count).map_err(allocation_error)?;
-        self.output.ensure_spare_capacity(count)
+        self.output
+            .try_reserve_capacity(count)
+            .map_err(allocation_error)?;
+        self.output
+            .ensure_spare_capacity(count)
+            .map_err(transfer_error_to_io)
     }
 
     /// Consumes this adapter without flushing the wrapped output.
@@ -302,7 +309,7 @@ where
     /// Returns errors from the wrapped output while flushing pending units.
     #[inline]
     pub fn flush(&mut self) -> Result<()> {
-        self.output.flush()
+        self.output.flush().map_err(transfer_error_to_io)
     }
 
     /// Encodes one codec value into this buffered unit output.
@@ -358,7 +365,12 @@ where
     /// `encode_len` in the same reset state. Also panics if growing the buffer
     /// requires `O::Item::default()` or `O::Item::clone()` and either
     /// operation panics.
-    pub fn write_encoded_with<C, M>(&mut self, codec: &mut C, value: &C::Value, mut map_error: M) -> Result<()>
+    pub fn write_encoded_with<C, M>(
+        &mut self,
+        codec: &mut C,
+        value: &C::Value,
+        mut map_error: M,
+    ) -> Result<()>
     where
         C: Codec<Unit = O::Item>,
         M: FnMut(C::EncodeError) -> Error,
@@ -420,14 +432,18 @@ where
         E: Transcoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
     {
-        let required = encoder.max_reset_output_len().map_err(capacity_error_to_invalid_data)?;
+        let required = encoder
+            .max_reset_output_len()
+            .map_err(capacity_error_to_invalid_data)?;
         self.ensure_spare_capacity(required)?;
         let (units, output_index, available) = self.output.spare_raw_parts_mut();
         debug_assert!(
             available >= required,
             "insufficient reset capacity reserved in spare output buffer",
         );
-        let written = encoder.reset(units, output_index).map_err(&mut *map_error)?;
+        let written = encoder
+            .reset(units, output_index)
+            .map_err(&mut *map_error)?;
         assert!(written <= required, "reset wrote beyond its bound");
         // SAFETY: The encoder reported initialized units within the spare
         // range reserved above.
@@ -586,7 +602,8 @@ where
         let progress = encoder
             .transcode(&input[..input_end], input_index, units, output_index)
             .map_err(&mut *map_error)?;
-        let progress = validate_encode_progress(progress, input_index, count, output_index, available_output)?;
+        let progress =
+            validate_encode_progress(progress, input_index, count, output_index, available_output)?;
         // SAFETY: Validated progress fits the spare output window.
         unsafe {
             self.output.advance(progress.written());
@@ -759,7 +776,9 @@ where
                 return Ok(read_total);
             }
             if let TranscodeStatus::NeedOutput { required, .. } = progress.status()
-                && (read_total == count || available_output - written < required.get() || (read == 0 && written == 0))
+                && (read_total == count
+                    || available_output - written < required.get()
+                    || (read == 0 && written == 0))
             {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
@@ -803,7 +822,7 @@ where
         M: FnMut(E::Error) -> Error,
     {
         self.finish_to_buffer(encoder, map_error)?;
-        self.output.flush()
+        self.output.flush().map_err(transfer_error_to_io)
     }
 
     /// Finishes the encoder while retaining final units in the output buffer.
@@ -836,12 +855,22 @@ where
     /// Panics when `encoder` writes more units than its declared finish bound.
     /// Also panics if growing the buffer requires `O::Item::default()` or
     /// `O::Item::clone()` and either operation panics.
-    pub fn finish_to_buffer<E, M, Value>(&mut self, encoder: &mut E, map_error: &mut M) -> Result<()>
+    pub fn finish_to_buffer<E, M, Value>(
+        &mut self,
+        encoder: &mut E,
+        map_error: &mut M,
+    ) -> Result<()>
     where
         E: Transcoder<Input = Value, Output = O::Item>,
         M: FnMut(E::Error) -> Error,
     {
-        self.output.ensure_spare_capacity(0)?;
+        self.output.ensure_spare_capacity(0).map_err(|error| {
+            if matches!(&error, qubit_io::TransferError::RecoveryRequired { .. }) {
+                Error::new(ErrorKind::Other, error)
+            } else {
+                transfer_error_to_io(error)
+            }
+        })?;
         let required = match encoder.max_finish_output_len() {
             Ok(required) => required,
             Err(error) => return Err(capacity_error_to_invalid_data(error)),
@@ -850,13 +879,17 @@ where
         let capacity = pending
             .checked_add(required)
             .ok_or_else(|| capacity_error_to_invalid_data(CapacityError::OutputLengthOverflow))?;
-        self.output.try_reserve_capacity(capacity).map_err(allocation_error)?;
+        self.output
+            .try_reserve_capacity(capacity)
+            .map_err(allocation_error)?;
         let (units, output_index, available) = self.output.spare_raw_parts_mut();
         debug_assert!(
             available >= required,
             "insufficient finish capacity reserved in spare output buffer",
         );
-        let written = encoder.finish(units, output_index).map_err(&mut *map_error)?;
+        let written = encoder
+            .finish(units, output_index)
+            .map_err(&mut *map_error)?;
         assert!(written <= required, "finish wrote beyond its bound");
         // SAFETY: The encoder reported initialized units within the spare
         // range that was reserved above.
@@ -886,7 +919,7 @@ where
     /// Returns flush or seek errors from the wrapped output.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
-        self.output.seek_to(position)
+        self.output.seek_to(position).map_err(seek_error_to_io)
     }
 }
 
@@ -909,7 +942,7 @@ where
     /// Propagates wrapped-output errors when buffer delivery is needed.
     #[inline]
     fn write(&mut self, input: &[u8]) -> Result<usize> {
-        Output::write(&mut self.output, input)
+        Output::write(&mut self.output, input).map_err(transfer_error_to_io)
     }
 
     /// Writes all raw bytes through the internal buffer without encoding them.
@@ -931,8 +964,12 @@ where
         while written < input.len() {
             let count = match Output::write(&mut self.output, &input[written..]) {
                 Ok(count) => count,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
+                Err(error)
+                    if is_zero_progress(&error) && error.kind() == ErrorKind::Interrupted =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(transfer_error_to_io(error)),
             };
             if count == 0 {
                 return Err(Error::from(ErrorKind::WriteZero));

@@ -30,17 +30,28 @@ pub(in crate::transcode::io) struct UnitOutput {
 impl Output for UnitOutput {
     type Item = u16;
 
-    unsafe fn write_unchecked(&mut self, input: &[u16], index: usize, count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u16],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         if self.fail_write {
-            return Err(Error::new(ErrorKind::BrokenPipe, "output write failure"));
+            return Err(super::uncertain_transfer_error(Error::new(
+                ErrorKind::BrokenPipe,
+                "output write failure",
+            )));
         }
         self.units.extend_from_slice(&input[index..index + count]);
         Ok(count)
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         if self.fail_flush {
-            return Err(Error::new(ErrorKind::BrokenPipe, "output flush failure"));
+            return Err(super::uncertain_transfer_error(Error::new(
+                ErrorKind::BrokenPipe,
+                "output flush failure",
+            )));
         }
         self.flushed = true;
         Ok(())
@@ -48,7 +59,9 @@ impl Output for UnitOutput {
 }
 
 /// Maps framework and codec errors to invalid-data I/O errors for the tests.
-pub(in crate::transcode::io) fn map_error(error: TranscodeEncodeError<PairEncodeError, u32>) -> Error {
+pub(in crate::transcode::io) fn map_error(
+    error: TranscodeEncodeError<PairEncodeError, u32>,
+) -> Error {
     Error::new(ErrorKind::InvalidData, format!("{error:?}"))
 }
 
