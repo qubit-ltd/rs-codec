@@ -145,17 +145,24 @@ TranscodeDecodeInput::read_decoded_lifecycle_with_scratch(
 
 ## 执行顺序与错误语义
 
-完整调用严格遵循：
+完整调用的顺序与 `decode_exact_complete_value` 一致：
 
-1. 校验 unit bounds、生命周期 bounds 和 scratch 容量。
-2. 执行 `decode_reset`，记录 `reset_written`。
-3. 解码恰好一个主体值并拒绝尾随输入。
-4. 执行 `decode_finish`，记录 `finish_written`。
+1. 校验 unit bounds，并校验 reset、finish 输出容量是否分别覆盖声明上界。容量不足
+   在执行前返回，不运行任何 hook，也不改变 codec 状态或 scratch；增加容量后可以重试。
+2. 执行 `decode_reset`，记录 `reset_written`。其实际写入数量超出声明上界时，只能在
+   hook 返回后检测到；该契约违规会 panic。
+3. 检查主体输入的最小长度，然后解码恰好一个主体值并拒绝尾随输入。若输入过短，
+   可能在 reset 已运行并写入输出后才被发现。decode hook 报告的消费数量违规也只能在
+   hook 返回后检测到，并会 panic。
+4. 执行 `decode_finish`，记录 `finish_written`。其实际写入数量超出声明上界时，只能在
+   hook 返回后检测到，并会 panic。
 5. 组装结果。
 
-容量或声明错误必须在任何生命周期 hook 运行前返回。domain error 继续保留 reset、
-main、finish 阶段信息。若 main 或 finish 失败，已写入的早期阶段值不作为成功结果
-暴露；codec 的错误恢复契约与现有 streaming API 保持一致。
+domain error 继续保留 reset、main、finish 阶段信息。生命周期执行开始后的失败不会回滚
+codec 状态或 scratch，也不提供可用的 reset/finish 写入长度；失败后的重试仅在具体
+codec 定义了恢复协议时才安全。换言之，短输入可能发生在 reset 之后，输出/计数契约
+违规则要等对应 hook 返回后才能检测。若 main 或 finish 失败，已写入的早期阶段值不作为
+成功结果暴露；codec 的错误恢复契约与现有 streaming API 保持一致。
 
 ## 迁移方案
 
@@ -174,7 +181,9 @@ main、finish 阶段信息。若 main 或 finish 失败，已写入的早期阶�
 - owned API 同时保留 reset、主体值和 finish 输出，且顺序正确。
 - scratch API 的 reset 与 finish 输出写入不同 slice，不发生覆盖。
 - reset、main、finish domain error 分别保持阶段信息。
-- scratch 任一侧容量不足时不执行 codec hook。
-- over-report、over-consume、不完整输入和尾随输入继续触发既有契约检查。
-- I/O API 在拒绝 unsupported lifecycle codec 后不消费底层输入，可在换用正确 API 后
-  重试。
+- scratch 任一侧容量不足时不执行 codec hook，且不改变 codec 状态或 scratch；补足容量后
+  可以重试。
+- over-report 和 over-consume 在对应 hook 返回后触发既有契约检查；短输入可能在 reset
+  之后才被发现；尾随输入在主体解码后、finish 前被发现。
+- I/O API 在拒绝 unsupported lifecycle codec 后不消费底层输入，可换用正确 API 后重试；
+  其他生命周期执行失败后的重试遵循具体 codec 的恢复协议。
