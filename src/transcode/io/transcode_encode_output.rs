@@ -26,7 +26,6 @@ use qubit_utils::SliceRange;
 use qubit_utils::allocation_error;
 
 use super::internal::capacity_error_to_invalid_data;
-use super::internal::is_retryable_interrupted;
 use super::internal::map_encode_value_result;
 use super::internal::seek_error_to_io;
 use super::internal::transfer_error_to_io;
@@ -752,22 +751,24 @@ where
             )?;
             let read = progress.read();
             let written = progress.written();
-            // SAFETY: The progress bounds check above proved that the encoder
-            // initialized no more than the available spare output window.
-            unsafe {
-                self.output.advance(written);
-            }
-            read_total += read;
-            if progress.is_complete() {
-                return Ok(read_total);
-            }
+            let next_read_total = read_total + read;
             if let TranscodeStatus::NeedOutput { required, .. } = progress.status()
-                && (read_total == count || available_output - written < required.get() || (read == 0 && written == 0))
+                && (next_read_total == count || available_output - written < required.get() || (read == 0 && written == 0))
             {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
                     "encoder output bound was insufficient",
                 ));
+            }
+            // SAFETY: The progress bounds check above proved that the encoder
+            // initialized no more than the available spare output window. The
+            // progress is committed only after all batch-level checks pass.
+            unsafe {
+                self.output.advance(written);
+            }
+            read_total = next_read_total;
+            if progress.is_complete() {
+                return Ok(read_total);
             }
         }
         Ok(read_total)
@@ -918,7 +919,18 @@ where
     /// Propagates wrapped-output errors when buffer delivery is needed.
     #[inline]
     fn write(&mut self, input: &[u8]) -> Result<usize> {
-        Output::write(&mut self.output, input).map_err(transfer_error_to_io)
+        if input.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_spare_capacity(1)?;
+        let (buffer, index, available) = self.output.spare_raw_parts_mut();
+        let count = input.len().min(available);
+        buffer[index..index + count].copy_from_slice(&input[..count]);
+        // SAFETY: The copied prefix is initialized and fits the spare window.
+        unsafe {
+            self.output.advance(count);
+        }
+        Ok(count)
     }
 
     /// Writes all raw bytes through the internal buffer without encoding them.
@@ -936,25 +948,10 @@ where
     ///
     /// Panics when the wrapped output reports more bytes than supplied.
     fn write_all(&mut self, input: &[u8]) -> Result<()> {
-        let mut written = 0;
-        while written < input.len() {
-            let count = match Output::write(&mut self.output, &input[written..]) {
-                Ok(count) => count,
-                Err(error) if is_retryable_interrupted(&error) => {
-                    continue;
-                }
-                Err(error) => return Err(transfer_error_to_io(error)),
-            };
-            if count == 0 {
-                return Err(Error::from(ErrorKind::WriteZero));
-            }
-            assert!(
-                count <= input.len() - written,
-                "Output::write returned a count beyond the input length",
-            );
-            written += count;
+        if input.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.output.write_fully(input).map_err(transfer_error_to_io)
     }
 
     /// Flushes buffered bytes to the wrapped output without finishing an
