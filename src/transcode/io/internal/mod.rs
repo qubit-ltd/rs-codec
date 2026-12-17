@@ -38,6 +38,24 @@ pub(super) fn transfer_error_to_io(error: TransferError) -> Error {
     Error::new(error.kind(), error)
 }
 
+/// Converts transfer failures for standard I/O retry boundaries.
+///
+/// Only a direct interrupted I/O failure with exact zero progress and no
+/// recovery requirement retains `Interrupted`; other interrupted failures
+/// become `Other` while keeping the structured transfer error as their source.
+pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
+    let retryable = matches!(
+        &error,
+        TransferError::Io { cause, progress: TransferProgress::Exact(0) }
+            if cause.kind() == std::io::ErrorKind::Interrupted
+    ) && error.recovery_cause().is_none();
+    if error.kind() == std::io::ErrorKind::Interrupted && !retryable {
+        Error::other(error)
+    } else {
+        transfer_error_to_io(error)
+    }
+}
+
 /// Wraps a structured seek failure while preserving its kind and source.
 ///
 /// # Parameters
