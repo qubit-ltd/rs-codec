@@ -2061,7 +2061,11 @@ fn test_buffered_encode_output_rejects_satisfied_partial_need_output_progress() 
         .expect_err("NeedOutput with already sufficient spare capacity is invalid progress");
     assert_eq!(ErrorKind::InvalidData, error.kind());
     assert!(error.to_string().contains("encoder output bound was insufficient"));
-    assert_eq!(0, output.spare_raw_parts_mut().1, "rejected output must remain uncommitted");
+    assert_eq!(
+        0,
+        output.spare_raw_parts_mut().1,
+        "rejected output must remain uncommitted"
+    );
     assert!(output.inner().units.is_empty());
 }
 
@@ -2085,7 +2089,11 @@ fn test_buffered_encode_output_rejects_post_read_need_output_beyond_bound() {
     let BufferedOutputRecovery::Pending(pending) = recovery else {
         panic!("rejected batch should leave determinate output");
     };
-    assert_eq!(&[0x7777], pending.readable(), "older output remains pending while rejected units stay uncommitted");
+    assert_eq!(
+        &[0x7777],
+        pending.readable(),
+        "older output remains pending while rejected units stay uncommitted"
+    );
 }
 
 #[test]
@@ -2562,7 +2570,7 @@ fn test_raw_write_returns_available_prefix_and_empty_write_is_noop() {
     let mut zero_capacity = TranscodeEncodeOutput::with_capacity(Cursor::new(Vec::new()), 0);
     assert_eq!(1, Write::write(&mut zero_capacity, &[4, 5]).unwrap());
     let (buffer, index, _) = zero_capacity.spare_raw_parts_mut();
-    assert!(buffer.len() >= 1);
+    assert!(!buffer.is_empty());
     assert_eq!(1, index);
 }
 
@@ -2672,7 +2680,11 @@ fn test_write_all_does_not_retry_interrupted_errors_with_progress_or_recovery() 
         (qubit_io::TransferProgress::AtLeast(0), false),
         (qubit_io::TransferProgress::AtLeast(0), true),
     ] {
-        let inner = InterruptedProgressByteOutput { progress, recovery_required, calls: 0 };
+        let inner = InterruptedProgressByteOutput {
+            progress,
+            recovery_required,
+            calls: 0,
+        };
         let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
         let _ = Write::write_all(&mut output, b"x").expect_err("dangerous interruption must be returned");
         assert_eq!(1, output.inner().calls, "unsafe interruption must not be replayed");
@@ -2705,7 +2717,11 @@ fn test_raw_write_does_not_accept_input_until_older_pending_is_recovered() {
     assert_eq!(3, Write::write(&mut output, b"old").unwrap());
 
     let error = Write::write(&mut output, b"new").expect_err("old pending delivery fails first");
-    let transfer = error.get_ref().unwrap().downcast_ref::<qubit_io::TransferError>().unwrap();
+    let transfer = error
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<qubit_io::TransferError>()
+        .unwrap();
     assert_eq!(qubit_io::TransferProgress::Exact(2), transfer.progress());
     assert_eq!(b"ol", output.inner().bytes.as_slice());
 
@@ -2729,14 +2745,22 @@ fn test_raw_write_does_not_replay_indeterminate_old_pending_or_accept_new_input(
 
     assert_eq!(
         ErrorKind::Other,
-        Write::write(&mut output, b"new").expect_err("old pending delivery becomes indeterminate").kind(),
+        Write::write(&mut output, b"new")
+            .expect_err("old pending delivery becomes indeterminate")
+            .kind(),
     );
     assert_eq!(b"ol", output.inner().bytes.as_slice());
     assert_eq!(
         ErrorKind::Other,
-        Write::write(&mut output, b"new").expect_err("indeterminate output must block writes").kind(),
+        Write::write(&mut output, b"new")
+            .expect_err("indeterminate output must block writes")
+            .kind(),
     );
-    assert_eq!(b"ol", output.inner().bytes.as_slice(), "indeterminate prefix must not be replayed");
+    assert_eq!(
+        b"ol",
+        output.inner().bytes.as_slice(),
+        "indeterminate prefix must not be replayed"
+    );
 
     let (_, recovery) = output.into_parts();
     let BufferedOutputRecovery::Indeterminate(pending) = recovery else {
@@ -2765,7 +2789,8 @@ impl Output for ExactPartialErrorOutput {
             self.bytes.extend_from_slice(&input[index..index + delivered]);
             return Err(qubit_io::TransferError::from_io(
                 Error::new(self.fail_kind.unwrap_or(ErrorKind::Other), "partial sink failure"),
-                self.fail_progress.unwrap_or(qubit_io::TransferProgress::Exact(delivered)),
+                self.fail_progress
+                    .unwrap_or(qubit_io::TransferProgress::Exact(delivered)),
             ));
         }
         self.bytes.extend_from_slice(&input[index..index + count]);

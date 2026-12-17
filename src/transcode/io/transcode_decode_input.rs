@@ -1220,7 +1220,7 @@ where
                     return Err(if super::internal::is_retryable_interrupted(&error) {
                         Error::new(ErrorKind::Interrupted, error)
                     } else if error.kind() == ErrorKind::Interrupted {
-                        Error::new(ErrorKind::Other, error)
+                        Error::other(error)
                     } else {
                         transfer_error_to_io(error)
                     });

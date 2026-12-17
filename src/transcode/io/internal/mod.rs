@@ -15,6 +15,19 @@ use std::io::Error;
 
 use qubit_io::SeekError;
 use qubit_io::TransferError;
+use qubit_io::TransferProgress;
+
+/// Returns whether an interrupted transfer has no confirmed progress and no
+/// outstanding recovery requirement, so a standard I/O caller may retry it.
+///
+/// # Parameters
+///
+/// - `error`: Structured transfer failure to classify.
+pub(super) fn is_retryable_interrupted(error: &TransferError) -> bool {
+    error.kind() == std::io::ErrorKind::Interrupted
+        && error.progress() == TransferProgress::Exact(0)
+        && error.recovery_cause().is_none()
+}
 
 /// Wraps a structured transfer failure while preserving its kind and source.
 ///

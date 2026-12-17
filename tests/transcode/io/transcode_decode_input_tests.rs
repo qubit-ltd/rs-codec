@@ -1995,7 +1995,8 @@ impl Input for ScriptedReadInput {
                 let copied = count.min(bytes.len());
                 output[index..index + copied].copy_from_slice(&bytes[..copied]);
                 if copied < bytes.len() {
-                    self.events.push_front(ScriptedReadEvent::Bytes(bytes[copied..].to_vec()));
+                    self.events
+                        .push_front(ScriptedReadEvent::Bytes(bytes[copied..].to_vec()));
                 }
                 Ok(copied)
             }
@@ -2065,9 +2066,15 @@ fn test_std_read_empty_and_zero_capacity_requests() {
     let mut input = TranscodeDecodeInput::with_capacity(source, 0);
     assert_eq!(0, Read::read(&mut input, &mut []).expect("empty request should return"));
     let mut target = [0xA5; 1];
-    assert_eq!(0, Read::read(&mut input, &mut target).expect("EOF should not trigger a second read"));
+    assert_eq!(
+        0,
+        Read::read(&mut input, &mut target).expect("EOF should not trigger a second read")
+    );
     assert_eq!([0xA5], target);
-    assert_eq!(1, Read::read(&mut input, &mut target).expect("zero-capacity input should grow"));
+    assert_eq!(
+        1,
+        Read::read(&mut input, &mut target).expect("zero-capacity input should grow")
+    );
     assert_eq!([7], target);
     assert_eq!(2, input.into_parts().0.calls);
 }
@@ -2084,7 +2091,10 @@ fn test_std_read_retries_direct_zero_progress_interruption() {
     let mut input = TranscodeDecodeInput::with_capacity(source, 1);
     let mut target = [0xA5; 1];
 
-    assert_eq!(1, Read::read(&mut input, &mut target).expect("safe zero-progress interruption is retryable"));
+    assert_eq!(
+        1,
+        Read::read(&mut input, &mut target).expect("safe zero-progress interruption is retryable")
+    );
     assert_eq!([9], target);
     assert_eq!(2, input.into_parts().0.calls);
 }
@@ -2104,7 +2114,10 @@ fn test_raw_read_unknown_position_reopens_completed_eof_phase() {
     let mut mapper = map_error;
     let mut output = [0_u32; 2];
 
-    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(
+        2,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+    );
     assert!(format!("{input:?}").contains("eof_phase: Complete"));
     let mut raw = [0_u8; 1];
     // SAFETY: The one-byte output slice is a valid destination range.

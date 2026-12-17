@@ -757,7 +757,9 @@ where
             let written = progress.written();
             let next_read_total = read_total + read;
             if let TranscodeStatus::NeedOutput { required, .. } = progress.status()
-                && (next_read_total == count || available_output - written < required.get() || (read == 0 && written == 0))
+                && (next_read_total == count
+                    || available_output - written < required.get()
+                    || (read == 0 && written == 0))
             {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
@@ -922,7 +924,8 @@ where
     ///
     /// Propagates wrapped-output errors when buffer delivery is needed. A
     /// pending-delivery failure occurs before this call accepts any bytes from
-    /// `input`; inspect the structured source and recovery state before retrying.
+    /// `input`; inspect the structured source and recovery state before
+    /// retrying.
     #[inline]
     fn write(&mut self, input: &[u8]) -> Result<usize> {
         if input.is_empty() {
