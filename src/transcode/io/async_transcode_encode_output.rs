@@ -34,10 +34,12 @@ use crate::Transcoder;
 ///
 /// This adapter is the asynchronous counterpart to
 /// [`super::TranscodeEncodeOutput`]. It owns the unit-level buffer, so a
-/// future cancelled while the wrapped output is pending retains every unit
-/// that the transcoder has already produced. Each transcode operation returns
-/// after exactly one encoder invocation, so its progress is the explicit
-/// source-consumption commit boundary.
+/// future cancelled while the wrapped output is pending retains units still
+/// owned by the adapter. Exact delivery may already have removed a confirmed
+/// prefix, so the recovered suffix alone does not describe progress through a
+/// caller-owned source slice. Each transcode operation returns after exactly
+/// one encoder invocation, so its progress is the explicit source-consumption
+/// commit boundary.
 ///
 /// Cancellation and pending-output recovery assume that wrapped I/O calls
 /// obey their normal return contracts. `Exact` delivery progress leaves a
@@ -283,12 +285,12 @@ where
     ///
     /// Recovery assumes that wrapped I/O calls obey their normal return
     /// contracts. With exact progress, the confirmed written prefix is removed
-    /// and `Pending` contains the deterministic undelivered suffix. If an inner
-    /// I/O panic is caught, retained units may overlap a prefix already
-    /// delivered. `Indeterminate` must be audited even when its buffer is
-    /// empty; reconcile external side effects before deciding whether replay is
-    /// safe. Pending delivery from an earlier call is separate from progress on
-    /// the current transcode call.
+    /// and `Pending` contains the deterministic undelivered suffix of
+    /// adapter-owned units. If an inner I/O panic is caught, retained units may
+    /// overlap a prefix already delivered. `Indeterminate` must be audited even
+    /// when its buffer is empty; reconcile external side effects before deciding
+    /// whether replay is safe. Pending delivery from an earlier call is
+    /// separate from progress on the current transcode call.
     ///
     /// # Returns
     ///

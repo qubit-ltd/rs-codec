@@ -353,8 +353,12 @@ where
     /// This method does not read from the wrapped input. It passes the current
     /// unread buffer to [`Transcoder::transcode_eof`], validates the returned
     /// progress, and commits consumed source units before returning. An EOF
-    /// `NeedOutput` records a retry boundary at the current buffer tail. Any
-    /// decoder or progress-validation error clears that boundary.
+    /// `NeedOutput` records a retry boundary at the current buffer tail. The
+    /// first EOF step is dispatched even when the unread tail is empty, so a
+    /// decoder can drain state retained internally. A zero-capacity output
+    /// range and an already completed EOF window return zero progress without
+    /// dispatching another EOF step. Any decoder or progress-validation error
+    /// clears the retry boundary.
     ///
     /// # Type Parameters
     ///
@@ -374,7 +378,9 @@ where
     ///
     /// Returns validated EOF progress. A zero output count returns zero
     /// progress without calling the decoder; an empty input is still passed to
-    /// `transcode_eof` so decoders can handle EOF with retained state.
+    /// `transcode_eof` on the first EOF step so decoders can handle EOF with
+    /// retained state. Once EOF is `Complete`, later calls return zero
+    /// progress without dispatching again.
     ///
     /// # Errors
     ///
@@ -455,9 +461,10 @@ where
     /// Call this when abandoning a decoder after EOF returned
     /// [`TranscodeStatus::NeedOutput`] or `Complete` and switching to another
     /// decoder while leaving the unread buffer tail and input position
-    /// unchanged. Clearing the phase allows the next batch [`Self::transcode`]
-    /// call to resume ordinary decoding or dispatch EOF again. This method
-    /// does not reset or otherwise modify decoder state.
+    /// unchanged. Clearing the phase explicitly reopens the input window,
+    /// allowing the next batch [`Self::transcode`] call to resume ordinary
+    /// decoding or dispatch EOF again. This method does not reset or otherwise
+    /// modify decoder state.
     #[inline]
     pub fn clear_eof_retry(&mut self) {
         self.eof_phase = EofPhase::Open;

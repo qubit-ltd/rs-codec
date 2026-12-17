@@ -287,7 +287,10 @@ where
     ///
     /// This method does not call [`Self::flush`] and performs no I/O. For
     /// `Pending`, a confirmed accepted prefix has been removed and the returned
-    /// buffer is the deterministic undelivered suffix, which may be retried.
+    /// buffer contains the deterministic undelivered suffix of adapter-owned
+    /// units, which may be retried. For a direct large `write_all`, use the
+    /// structured transfer progress in the error source to locate the accepted
+    /// prefix in the caller-owned input; that input is not returned here.
     /// `Indeterminate` means an inner I/O call unwound, a write returned an
     /// error without exact accepted-prefix information, or a write reported an
     /// impossible count. Reconcile external effects before replaying retained

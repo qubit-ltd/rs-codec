@@ -10,8 +10,11 @@
 //! I/O failures from [`qubit_io`] are wrapped in [`std::io::Error`] at the
 //! inherent and standard-library trait boundaries. The wrapper retains the
 //! original [`qubit_io::TransferError`] or [`qubit_io::SeekError`] as its
-//! source and preserves its [`std::io::ErrorKind`]. Callers that need transfer
-//! progress or the original OS error can inspect that source:
+//! source. Inherent methods preserve the wrapped error kind. Standard
+//! `Read`/`Write` operations preserve `Interrupted` only when retrying is safe:
+//! an interrupted transfer with progress or an outstanding recovery
+//! requirement uses outer [`std::io::ErrorKind::Other`] to prevent automatic
+//! retry. Inspect the structured source for its kind and progress:
 //!
 //! ```
 //! fn inspect(error: &std::io::Error) {
@@ -26,10 +29,16 @@
 //! }
 //! ```
 //!
+//! Standard `Read::read` may return a short count after one successful refill;
+//! use `Read::read_exact` when the whole destination must be filled. A refill
+//! error leaves the caller's destination unchanged, while confirmed bytes
+//! retained in the adapter can be returned by a later read.
+//!
 //! Async output [`AsyncTranscodeEncodeOutput::into_parts`] returns a
 //! [`qubit_io::BufferedOutputRecovery`]. Handle `Pending` as known-undelivered
-//! data; reconcile `Indeterminate` with the destination before replaying any
-//! retained items.
+//! adapter-owned data; reconcile `Indeterminate` with the destination before
+//! replaying any retained items. During asynchronous delivery, a confirmed
+//! prefix may already have been removed when an operation is cancelled.
 
 mod async_transcode_decode_input;
 mod async_transcode_decode_step;
