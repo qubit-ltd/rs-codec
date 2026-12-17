@@ -35,10 +35,19 @@
 //! retained in the adapter can be returned by a later read.
 //!
 //! Async output [`AsyncTranscodeEncodeOutput::into_parts`] returns a
-//! [`qubit_io::BufferedOutputRecovery`]. Handle `Pending` as known-undelivered
-//! adapter-owned data; reconcile `Indeterminate` with the destination before
-//! replaying any retained items. During asynchronous delivery, a confirmed
-//! prefix may already have been removed when an operation is cancelled.
+//! [`qubit_io::BufferedOutputRecovery`]. For normal returns with valid `Exact`
+//! progress, `Pending` is the known-undelivered adapter-owned suffix after the
+//! confirmed prefix. `AtLeast` is only a lower bound and not a replay boundary.
+//! A caught inner panic can have external effects even when `into_parts`
+//! returns `Pending`; reconcile delivery before replaying. `Indeterminate`
+//! also requires reconciliation, including when its buffer is empty. During
+//! asynchronous cancellation, only units still held by the adapter are
+//! retained, and a confirmed prefix may already have been removed. Progress
+//! on the current input is separate from delivery of older pending units.
+//!
+//! Standard I/O errors wrap the structured transfer error directly. Use
+//! [`std::io::Error::get_ref`] and downcast that payload to
+//! [`qubit_io::TransferError`] before inspecting nested causes.
 
 mod async_transcode_decode_input;
 mod async_transcode_decode_step;

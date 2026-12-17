@@ -516,9 +516,9 @@ fn main() -> Result<(), Error> {
 
 使用标准库 `Write` 时，`write` 可能只接收当前 spare buffer 能容纳的输入前缀，并返回短写数量。必须完整接收输入时使用 `write_all`；它会累计当前输入的进度。如果在接收本次输入前交付旧 pending 失败，返回结构化错误，但这不代表本次输入已有进度。对于大型直接写入，应从错误源的结构化传输进度定位调用方输入中已接受的前缀；恢复存储只包含 adapter 自己持有的单元。需要立即刷新 sink 时显式调用 `flush`。成功的 `flush` 会排空 pending 字节，但不会结束 encoder 流。只要交付状态可确定，同步 adapter 析构时会尽力排空；错误无法从 `Drop` 返回。
 
-恢复时，`Pending` 表示已确认准确进度：已接受的前缀已移除，返回的 adapter 缓冲区是确定未交付的后缀。结合是否通过 wrapped output 直接改动过缓冲区，再决定是否重试该后缀。`Indeterminate` 表示底层调用发生 unwind、错误未提供精确已接受前缀，或报告了不可能的数量。即使 `Indeterminate` 缓冲区为空，也不能据此断定外部没有副作用；重放前先核对 sink 或其他外部效果。应检查结构化错误源和恢复状态，不要只看外层 `io::ErrorKind`。
+恢复时，只有有效的 `Exact` 进度才能确定已接受前缀：在 I/O 正常返回时，已确认前缀已移除，返回的 adapter 缓冲区是确定未交付的后缀。`AtLeast` 只表示已确认下界，不能作为重放起点。核对是否通过 wrapped output 直接改动过缓冲区后，才可考虑重试该精确后缀。`Indeterminate` 表示底层调用发生 unwind、错误未提供精确已接受前缀，或报告了不可能的数量。即使 `Indeterminate` 缓冲区为空，也不能据此断定外部没有副作用；重放前先核对 sink 或其他外部效果。检查标准 I/O 错误时，调用 `io::Error::get_ref()` 并将其直接载荷 downcast 为 `qubit_io::TransferError`，再检查嵌套原因；不要只看外层 `io::ErrorKind`。
 
-异步 adapter 将 `drain_async`（交付 pending 单元）和 `flush_async`（交付 pending 并刷新 sink）分开。等待期间取消操作时，adapter 仍保留自己持有的单元，但已确认交付的前缀可能已经移除；应依据结构化进度跟踪调用方输入。若 wrapped I/O 调用 panic，且调用方用 `catch_unwind` 捕获，应检查恢复状态并核对外部效果后再决定是否重试；adapter 无法判断 sink 是否在 unwind 前接收了部分数据。旧 pending 的交付与当前转码输入的进度彼此独立：某次操作开始前排空旧数据失败，不代表该操作消费了输入。处理标准 I/O 错误时，可沿 `io::Error` 的 source 链检查结构化的 `qubit_io::TransferError`。为避免不安全的自动重试，带进度或需要恢复的中断，其外层 `ErrorKind` 可能与底层中断类型不同。
+异步 adapter 将 `drain_async`（交付 pending 单元）和 `flush_async`（交付 pending 并刷新 sink）分开。`reset_async` 准备缓冲容量时，可能在调用 encoder 前交付部分或全部旧 pending；若随后准备失败，已确认交付的前缀可能已经移除。取消时也只保留 adapter 仍持有的单元；正常返回并确认交付的前缀可能已经移除。应区分当前调用方输入的进度与旧 pending 的交付：排空旧数据时失败或取消，本身不表示当前输入已消费。若 wrapped I/O 调用 panic 且由 `catch_unwind` 捕获，即使 `into_parts` 返回 `Pending` 也不能证明 sink 没有效果；重试或重放前先核对外部效果。检查标准 I/O 错误时，用 `io::Error::get_ref()` downcast 其直接载荷为 `qubit_io::TransferError`，再检查嵌套原因。为避免不安全的自动重试，带进度或需要恢复的中断，其外层 `ErrorKind` 可能与底层中断类型不同。
 
 单值解码方法 `read_decoded_with`、`read_decoded_lifecycle_with` 和
 `read_decoded_lifecycle_with_scratch` 对 mapper 映射后的 codec 错误也使用相同的阶段包装。
