@@ -1208,7 +1208,11 @@ fn transfer_error_requires_recovery(error: &qubit_io::TransferError) -> bool {
         {
             return true;
         }
-        source = cause.source();
+        source = cause
+            .downcast_ref::<Error>()
+            .and_then(Error::get_ref)
+            .map(|inner| inner as &(dyn StdError + 'static))
+            .or_else(|| cause.source());
     }
     false
 }

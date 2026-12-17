@@ -42,15 +42,20 @@ use crate::Transcoder;
 /// commit boundary.
 ///
 /// Cancellation and pending-output recovery assume that wrapped I/O calls
-/// obey their normal return contracts. `Exact` delivery progress leaves a
-/// deterministic pending suffix after the confirmed written prefix; callers
-/// can recover that suffix from `into_parts`. An indeterminate outcome must be
-/// checked even when no units remain buffered. This adapter does not track
-/// poisoning or indeterminate delivery after an inner I/O panic. If an unwind
-/// is caught, the caller must audit external side effects before retrying or
-/// replaying pending units. Recovery of older pending units is distinct from
-/// progress on the current transcode call: a failure while draining older
-/// units does not imply that the current input was consumed.
+/// obey their normal return contracts. After normal returns with valid `Exact`
+/// delivery progress, the confirmed written prefix is removed and `Pending`
+/// contains the deterministic undelivered suffix of adapter-owned units. An
+/// `AtLeast` count is only a confirmed lower bound and is not a replay
+/// boundary; reconcile delivery before replaying. An indeterminate outcome
+/// must be checked even when no units remain buffered. This adapter does not
+/// track poisoning or indeterminate delivery after an inner I/O panic. If an
+/// unwind is caught, `into_parts` returning `Pending` does not prove the
+/// wrapped output had no effect; audit external side effects before retrying
+/// or replaying pending units. Cancellation preserves only units still held by
+/// the adapter, not a complete record of the operation's effects. Recovery of
+/// older pending units is distinct from progress on the current transcode
+/// call: a failure while draining older units does not imply that the current
+/// input was consumed.
 ///
 /// # Type Parameters
 ///
@@ -283,14 +288,16 @@ where
     /// This method performs no asynchronous I/O. The returned buffer holds
     /// units that must be delivered before the logical stream can continue.
     ///
-    /// Recovery assumes that wrapped I/O calls obey their normal return
-    /// contracts. With exact progress, the confirmed written prefix is removed
+    /// Recovery describes outcomes after wrapped I/O calls return normally
+    /// with valid progress. In that case, `Exact` confirms the written prefix
     /// and `Pending` contains the deterministic undelivered suffix of
-    /// adapter-owned units. If an inner I/O panic is caught, retained units may
-    /// overlap a prefix already delivered. `Indeterminate` must be audited even
-    /// when its buffer is empty; reconcile external side effects before
-    /// deciding whether replay is safe. Pending delivery from an earlier call
-    /// is separate from progress on the current transcode call.
+    /// adapter-owned units. An `AtLeast` count is only a lower bound, not a
+    /// replay boundary. If an inner I/O panic is caught, retained units may
+    /// overlap a prefix already delivered, and `Pending` does not prove there
+    /// was no external effect. Audit external effects before deciding whether
+    /// replay is safe. `Indeterminate` must be audited even when its buffer is
+    /// empty. Pending delivery from an earlier call is separate from progress
+    /// on the current transcode call.
     ///
     /// # Returns
     ///
@@ -367,13 +374,20 @@ where
     /// # Returns
     ///
     /// Returns `Ok(())` with the reset prefix retained in the buffer.
-    /// A successful reset discards the previous stream's spare-capacity hint.
-    /// Previously committed pending units remain buffered in delivery order.
+    /// Preparing the required spare capacity may deliver some or all older
+    /// pending units before the encoder is called. A successful reset discards
+    /// the previous stream's spare-capacity hint; any older units still held
+    /// remain before the reset prefix in delivery order.
     ///
     /// # Errors
     ///
     /// Returns capacity planning, output delivery, allocation, or mapped reset
-    /// errors. Pending units remain retained if asynchronous delivery fails.
+    /// errors. While preparing capacity, older pending units may be partially
+    /// or fully delivered; before an error, any prefix confirmed as delivered
+    /// may already have been removed. Cancellation likewise preserves only
+    /// units still held by the adapter. This older-pending progress is separate
+    /// from progress on the current reset call: if delivery fails before
+    /// `encoder.reset` runs, no reset output was produced.
     ///
     /// # Panics
     ///
