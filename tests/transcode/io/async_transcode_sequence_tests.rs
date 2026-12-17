@@ -67,52 +67,31 @@ impl Codec for MarkerCodec {
         Ok((input[index], std::num::NonZeroUsize::MIN))
     }
 
-    unsafe fn encode(
-        &mut self,
-        value: &u8,
-        output: &mut [u8],
-        index: usize,
-    ) -> Result<usize, Infallible> {
+    unsafe fn encode(&mut self, value: &u8, output: &mut [u8], index: usize) -> Result<usize, Infallible> {
         self.encode_values += 1;
         output[index] = *value;
         Ok(1)
     }
 
-    unsafe fn encode_reset(
-        &mut self,
-        output: &mut [u8],
-        index: usize,
-    ) -> Result<usize, Infallible> {
+    unsafe fn encode_reset(&mut self, output: &mut [u8], index: usize) -> Result<usize, Infallible> {
         self.encode_resets += 1;
         output[index] = b'^';
         Ok(1)
     }
 
-    unsafe fn encode_finish(
-        &mut self,
-        output: &mut [u8],
-        index: usize,
-    ) -> Result<usize, Infallible> {
+    unsafe fn encode_finish(&mut self, output: &mut [u8], index: usize) -> Result<usize, Infallible> {
         self.encode_finishes += 1;
         output[index] = b'!';
         Ok(1)
     }
 
-    unsafe fn decode_reset(
-        &mut self,
-        output: &mut [u8],
-        index: usize,
-    ) -> Result<usize, Infallible> {
+    unsafe fn decode_reset(&mut self, output: &mut [u8], index: usize) -> Result<usize, Infallible> {
         self.decode_resets += 1;
         output[index] = b'^';
         Ok(1)
     }
 
-    unsafe fn decode_finish(
-        &mut self,
-        output: &mut [u8],
-        index: usize,
-    ) -> Result<usize, Infallible> {
+    unsafe fn decode_finish(&mut self, output: &mut [u8], index: usize) -> Result<usize, Infallible> {
         self.decode_finishes += 1;
         output[index] = b'!';
         Ok(1)
@@ -145,8 +124,7 @@ impl Transcoder for EofTrailerDecoder {
         output_index: usize,
     ) -> Result<TranscodeProgress, Self::Error> {
         let count = (input.len() - input_index).min(output.len() - output_index);
-        output[output_index..output_index + count]
-            .copy_from_slice(&input[input_index..input_index + count]);
+        output[output_index..output_index + count].copy_from_slice(&input[input_index..input_index + count]);
         Ok(TranscodeProgress::complete(count, count))
     }
 
@@ -222,10 +200,7 @@ impl AsyncOutput for ScriptOutput {
         Poll::Ready(Ok(written))
     }
 
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<qubit_io::TransferResult<()>> {
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<qubit_io::TransferResult<()>> {
         if self.fail_flush_once {
             self.fail_flush_once = false;
             return Poll::Ready(Err(super::internal::transfer_error(io::Error::other(
@@ -280,12 +255,7 @@ fn cancel_after_wake<F: std::future::Future>(future: F, seed: u64, action: usize
     );
 }
 
-fn assert_output_prefix(
-    output: &AsyncTranscodeEncodeOutput<ScriptOutput>,
-    expected: &[u8],
-    seed: u64,
-    action: usize,
-) {
+fn assert_output_prefix(output: &AsyncTranscodeEncodeOutput<ScriptOutput>, expected: &[u8], seed: u64, action: usize) {
     let delivered = &output.inner().bytes;
     assert!(
         expected.starts_with(delivered),
@@ -377,14 +347,8 @@ fn run_output_case(seed: u64) {
         );
         match action {
             OutputAction::Reset => {
-                complete_case(
-                    output.reset_async(&mut encoder, &mut mapper),
-                    seed,
-                    action_index,
-                )
-                .unwrap_or_else(|error| {
-                    panic!("seed={seed}, action={action_index} reset: {error}")
-                });
+                complete_case(output.reset_async(&mut encoder, &mut mapper), seed, action_index)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index} reset: {error}"));
                 committed.push(b'^');
                 reset_count += 1;
             }
@@ -399,19 +363,11 @@ fn run_output_case(seed: u64) {
                         "seed={seed}, action={action_index}, poll={poll}: transcode poll budget exceeded"
                     );
                     let progress = complete_case(
-                        output.transcode_async(
-                            &mut encoder,
-                            &mut mapper,
-                            &values,
-                            offset,
-                            remaining,
-                        ),
+                        output.transcode_async(&mut encoder, &mut mapper, &values, offset, remaining),
                         seed,
                         action_index,
                     )
-                    .unwrap_or_else(|error| {
-                        panic!("seed={seed}, action={action_index}, poll={poll}: {error}")
-                    });
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}, poll={poll}: {error}"));
                     assert!(
                         progress.read() > 0,
                         "seed={seed}, action={action_index}, poll={poll}: no input progress"
@@ -424,9 +380,7 @@ fn run_output_case(seed: u64) {
             OutputAction::Drain | OutputAction::RecoverWrite => {
                 let result = complete_case(output.drain_async(), seed, action_index);
                 match (action, result) {
-                    (OutputAction::Drain, Err(error))
-                        if inject_write_error && !recovered_write_error =>
-                    {
+                    (OutputAction::Drain, Err(error)) if inject_write_error && !recovered_write_error => {
                         assert_eq!(
                             io::ErrorKind::Other,
                             error.kind(),
@@ -439,28 +393,19 @@ fn run_output_case(seed: u64) {
                         "seed={seed}, action={action_index}: recovery without FailOnce"
                     ),
                     (_, Ok(())) => {}
-                    (_, Err(error)) => panic!(
-                        "seed={seed}, action={action_index}: drain failed unexpectedly: {error}"
-                    ),
+                    (_, Err(error)) => panic!("seed={seed}, action={action_index}: drain failed unexpectedly: {error}"),
                 }
             }
             OutputAction::Flush => {
-                complete_case(output.flush_async(), seed, action_index).unwrap_or_else(|error| {
-                    panic!("seed={seed}, action={action_index} flush: {error}")
-                });
+                complete_case(output.flush_async(), seed, action_index)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index} flush: {error}"));
             }
             OutputAction::CancelDrain => {
                 cancel_after_wake(output.drain_async(), seed, action_index);
             }
             OutputAction::Finish => {
-                complete_case(
-                    output.finish_async(&mut encoder, &mut mapper),
-                    seed,
-                    action_index,
-                )
-                .unwrap_or_else(|error| {
-                    panic!("seed={seed}, action={action_index} finish: {error}")
-                });
+                complete_case(output.finish_async(&mut encoder, &mut mapper), seed, action_index)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index} finish: {error}"));
                 committed.push(b'!');
             }
         }
@@ -483,23 +428,12 @@ fn run_output_case(seed: u64) {
         committed.iter().filter(|&&byte| byte == b'^').count() > 0,
         "seed={seed}, action={action_index}: no reset generated"
     );
-    complete_case(output.flush_async(), seed, action_index + 1).unwrap_or_else(|error| {
-        panic!(
-            "seed={seed}, action={}: final flush: {error}",
-            action_index + 1
-        )
-    });
+    complete_case(output.flush_async(), seed, action_index + 1)
+        .unwrap_or_else(|error| panic!("seed={seed}, action={}: final flush: {error}", action_index + 1));
     let expected = committed;
     let codec = encoder.into_codec();
-    assert_eq!(
-        reset_count, codec.encode_resets,
-        "seed={seed}: encode reset count"
-    );
-    assert_eq!(
-        values.len(),
-        codec.encode_values,
-        "seed={seed}: encode value count"
-    );
+    assert_eq!(reset_count, codec.encode_resets, "seed={seed}: encode reset count");
+    assert_eq!(values.len(), codec.encode_values, "seed={seed}: encode value count");
     assert_eq!(1, codec.encode_finishes, "seed={seed}: encode finish count");
     let (sink, pending) = output.into_parts();
     assert_eq!(expected, sink.bytes, "seed={seed}, final sink mismatch");
@@ -597,9 +531,7 @@ fn run_input_case(seed: u64) {
                 );
                 written = input
                     .reset(&mut decoder, &mut mapper, &mut decoded, 0, output_len)
-                    .unwrap_or_else(|error| {
-                        panic!("seed={seed}, action={action_index}: reset: {error}")
-                    });
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: reset: {error}"));
             }
             InputAction::Refill => {
                 let result = complete_case(input.fill_more_async(), seed, action_index);
@@ -627,9 +559,7 @@ fn run_input_case(seed: u64) {
                         expected.len(),
                         chunk,
                     ),
-                    Err(error) => panic!(
-                        "seed={seed}, action={action_index}: unexpected refill error: {error}"
-                    ),
+                    Err(error) => panic!("seed={seed}, action={action_index}: unexpected refill error: {error}"),
                 }
             }
             InputAction::RecoverRead => {
@@ -637,9 +567,9 @@ fn run_input_case(seed: u64) {
                     recovered_error,
                     "seed={seed}, action={action_index}: recovery without read error"
                 );
-                if complete_case(input.fill_more_async(), seed, action_index).unwrap_or_else(
-                    |error| panic!("seed={seed}, action={action_index}: read recovery: {error}"),
-                ) {
+                if complete_case(input.fill_more_async(), seed, action_index)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: read recovery: {error}"))
+                {
                     let new_delivered = input.inner_mut().position;
                     model_unread.extend_from_slice(&expected[delivered..new_delivered]);
                     delivered = new_delivered;
@@ -655,13 +585,7 @@ fn run_input_case(seed: u64) {
                     "seed={seed}, action={action_index}: cancellation after source end"
                 );
                 cancel_after_wake(
-                    input.transcode_async(
-                        &mut decoder,
-                        &mut mapper,
-                        &mut decoded,
-                        written,
-                        output_len - written,
-                    ),
+                    input.transcode_async(&mut decoder, &mut mapper, &mut decoded, written, output_len - written),
                     seed,
                     action_index,
                 );
@@ -672,19 +596,11 @@ fn run_input_case(seed: u64) {
                     "seed={seed}, action={action_index}: transcode requires refilled input"
                 );
                 let step = complete_case(
-                    input.transcode_async(
-                        &mut decoder,
-                        &mut mapper,
-                        &mut decoded,
-                        written,
-                        output_len - written,
-                    ),
+                    input.transcode_async(&mut decoder, &mut mapper, &mut decoded, written, output_len - written),
                     seed,
                     action_index,
                 )
-                .unwrap_or_else(|error| {
-                    panic!("seed={seed}, action={action_index}: transcode: {error}")
-                });
+                .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: transcode: {error}"));
                 let qubit_codec::AsyncTranscodeDecodeStep::Progress(progress) = step else {
                     panic!("seed={seed}, action={action_index}: unexpected EOF before EOF action");
                 };
@@ -708,19 +624,11 @@ fn run_input_case(seed: u64) {
                     "seed={seed}, action={action_index}: EOF with unread payload"
                 );
                 let step = complete_case(
-                    input.transcode_async(
-                        &mut decoder,
-                        &mut mapper,
-                        &mut decoded,
-                        written,
-                        output_len - written,
-                    ),
+                    input.transcode_async(&mut decoder, &mut mapper, &mut decoded, written, output_len - written),
                     seed,
                     action_index,
                 )
-                .unwrap_or_else(|error| {
-                    panic!("seed={seed}, action={action_index}: EOF poll: {error}")
-                });
+                .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: EOF poll: {error}"));
                 assert!(
                     matches!(step, qubit_codec::AsyncTranscodeDecodeStep::EndOfInput),
                     "seed={seed}, action={action_index}: expected EndOfInput"
@@ -733,16 +641,8 @@ fn run_input_case(seed: u64) {
                     "seed={seed}, action={action_index}: EOF step before EndOfInput"
                 );
                 let progress = input
-                    .transcode_eof_step(
-                        &mut decoder,
-                        &mut mapper,
-                        &mut decoded,
-                        written,
-                        output_len - written,
-                    )
-                    .unwrap_or_else(|error| {
-                        panic!("seed={seed}, action={action_index}: EOF step: {error}")
-                    });
+                    .transcode_eof_step(&mut decoder, &mut mapper, &mut decoded, written, output_len - written)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: EOF step: {error}"));
                 assert!(
                     progress.is_complete(),
                     "seed={seed}, action={action_index}: identity codec EOF should complete"
@@ -755,21 +655,10 @@ fn run_input_case(seed: u64) {
                 written += progress.written();
             }
             InputAction::Finish => {
-                assert!(
-                    eof_seen,
-                    "seed={seed}, action={action_index}: finish before EOF"
-                );
+                assert!(eof_seen, "seed={seed}, action={action_index}: finish before EOF");
                 written += input
-                    .finish(
-                        &mut decoder,
-                        &mut mapper,
-                        &mut decoded,
-                        written,
-                        output_len - written,
-                    )
-                    .unwrap_or_else(|error| {
-                        panic!("seed={seed}, action={action_index}: finish: {error}")
-                    });
+                    .finish(&mut decoder, &mut mapper, &mut decoded, written, output_len - written)
+                    .unwrap_or_else(|error| panic!("seed={seed}, action={action_index}: finish: {error}"));
             }
         }
         assert_input_model(
@@ -797,29 +686,17 @@ fn run_input_case(seed: u64) {
         "seed={seed}, action={}, poll=0: generated actions omitted EOF",
         schedule_len_hint(seed, expected.len(), input.capacity(), chunk)
     );
-    assert_eq!(
-        expected.len(),
-        consumed,
-        "seed={seed}: final decoded consumption"
-    );
+    assert_eq!(expected.len(), consumed, "seed={seed}: final decoded consumption");
     assert!(
         recovered_error == (read_event == IoEvent::FailOnce),
         "seed={seed}: read recovery state mismatch"
     );
     let codec = decoder.into_codec();
     assert_eq!(1, codec.decode_resets, "seed={seed}: decode reset count");
-    assert_eq!(
-        expected.len(),
-        codec.decode_values,
-        "seed={seed}: decode value count"
-    );
+    assert_eq!(expected.len(), codec.decode_values, "seed={seed}: decode value count");
     assert_eq!(1, codec.decode_finishes, "seed={seed}: decode finish count");
     let (source, unread) = input.into_parts();
-    assert_eq!(
-        expected.len(),
-        source.position,
-        "seed={seed}: final source position"
-    );
+    assert_eq!(expected.len(), source.position, "seed={seed}: final source position");
     assert!(unread.is_empty(), "seed={seed}: final unread units");
 }
 
@@ -866,13 +743,7 @@ fn test_async_transcode_sequence_input_fixed_smoke() {
                 "seed={seed}, action={actions}: input action budget exhausted"
             );
             let step_result = complete_case(
-                input.transcode_async(
-                    &mut decoder,
-                    &mut mapper,
-                    &mut decoded,
-                    written,
-                    output_len - written,
-                ),
+                input.transcode_async(&mut decoder, &mut mapper, &mut decoded, written, output_len - written),
                 seed,
                 actions,
             );
@@ -886,13 +757,7 @@ fn test_async_transcode_sequence_input_fixed_smoke() {
                     );
                     recovered_read_error = true;
                     complete_case(
-                        input.transcode_async(
-                            &mut decoder,
-                            &mut mapper,
-                            &mut decoded,
-                            written,
-                            output_len - written,
-                        ),
+                        input.transcode_async(&mut decoder, &mut mapper, &mut decoded, written, output_len - written),
                         seed,
                         actions,
                     )
@@ -908,23 +773,11 @@ fn test_async_transcode_sequence_input_fixed_smoke() {
             }
         }
         let eof = input
-            .transcode_eof_step(
-                &mut decoder,
-                &mut mapper,
-                &mut decoded,
-                written,
-                output_len - written,
-            )
+            .transcode_eof_step(&mut decoder, &mut mapper, &mut decoded, written, output_len - written)
             .unwrap_or_else(|error| panic!("seed={seed}, EOF: {error}"));
         written += eof.written();
         written += input
-            .finish(
-                &mut decoder,
-                &mut mapper,
-                &mut decoded,
-                written,
-                output_len - written,
-            )
+            .finish(&mut decoder, &mut mapper, &mut decoded, written, output_len - written)
             .unwrap_or_else(|error| panic!("seed={seed}, finish: {error}"));
         let mut expected_decoded = vec![b'^'];
         expected_decoded.extend_from_slice(&expected);
@@ -934,17 +787,10 @@ fn test_async_transcode_sequence_input_fixed_smoke() {
             decoded[..written],
             "seed={seed}, decoded model mismatch"
         );
-        assert!(
-            input.unread().is_empty(),
-            "seed={seed}, decoder left unread bytes"
-        );
+        assert!(input.unread().is_empty(), "seed={seed}, decoder left unread bytes");
         let codec = decoder.into_codec();
         assert_eq!(1, codec.decode_resets, "seed={seed}: decode reset count");
-        assert_eq!(
-            expected.len(),
-            codec.decode_values,
-            "seed={seed}: decode value count"
-        );
+        assert_eq!(expected.len(), codec.decode_values, "seed={seed}: decode value count");
         assert_eq!(1, codec.decode_finishes, "seed={seed}: decode finish count");
         let (source, unread) = input.into_parts();
         assert_eq!(
@@ -991,15 +837,12 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
         output.pending_len(),
         "cancelled flush must retain the unwritten suffix"
     );
-    let error =
-        complete(output.flush_async()).expect_err("fixed flush error should be injected once");
+    let error = complete(output.flush_async()).expect_err("fixed flush error should be injected once");
     assert_eq!(io::ErrorKind::Other, error.kind());
     complete(output.flush_async()).expect("retry should deliver retained bytes");
     let (sink, pending) = output.into_parts();
     assert_eq!([b'^', 11, 12, b'!'], sink.bytes.as_slice());
-    assert!(
-        matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty())
-    );
+    assert!(matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty()));
 
     let mut cancel_reset = AsyncTranscodeEncodeOutput::with_capacity(
         ScriptOutput {
@@ -1012,14 +855,10 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
     let mut encoder = CodecTranscodeEncoder::new(MarkerCodec::default());
     let mut mapper = |_error| io::Error::other("unexpected encode error");
     complete(cancel_reset.reset_async(&mut encoder, &mut mapper)).expect("reset setup");
-    let progress = complete(cancel_reset.transcode_async(&mut encoder, &mut mapper, &[31], 0, 1))
-        .expect("transcode setup");
+    let progress =
+        complete(cancel_reset.transcode_async(&mut encoder, &mut mapper, &[31], 0, 1)).expect("transcode setup");
     assert_eq!(1, progress.read());
-    cancel_after_wake(
-        cancel_reset.reset_async(&mut encoder, &mut mapper),
-        0x5eed,
-        2,
-    );
+    cancel_after_wake(cancel_reset.reset_async(&mut encoder, &mut mapper), 0x5eed, 2);
     complete(cancel_reset.reset_async(&mut encoder, &mut mapper)).expect("cancelled reset retry");
     complete(cancel_reset.finish_async(&mut encoder, &mut mapper)).expect("finish after reset");
     complete(cancel_reset.flush_async()).expect("flush reset recovery");
@@ -1040,13 +879,8 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
     let progress = complete(cancel_finish.transcode_async(&mut encoder, &mut mapper, &[41], 0, 1))
         .expect("finish setup transcode");
     assert_eq!(1, progress.read());
-    cancel_after_wake(
-        cancel_finish.finish_async(&mut encoder, &mut mapper),
-        0x5eed,
-        3,
-    );
-    complete(cancel_finish.finish_async(&mut encoder, &mut mapper))
-        .expect("cancelled finish retry");
+    cancel_after_wake(cancel_finish.finish_async(&mut encoder, &mut mapper), 0x5eed, 3);
+    complete(cancel_finish.finish_async(&mut encoder, &mut mapper)).expect("cancelled finish retry");
     complete(cancel_finish.flush_async()).expect("flush finish recovery");
     let (sink, _) = cancel_finish.into_parts();
     assert_eq!([b'^', 41, b'!'], sink.bytes.as_slice());
@@ -1069,13 +903,7 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
         .reset(&mut decoder, &mut decode_mapper, &mut decoded, 0, 4)
         .expect("fixed input reset");
     let first = complete_case(
-        cancelled_input.transcode_async(
-            &mut decoder,
-            &mut decode_mapper,
-            &mut decoded,
-            written,
-            4 - written,
-        ),
+        cancelled_input.transcode_async(&mut decoder, &mut decode_mapper, &mut decoded, written, 4 - written),
         0x5eed,
         1,
     )
@@ -1086,24 +914,12 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
     written += first.written();
     assert_eq!(1, first.read());
     cancel_after_wake(
-        cancelled_input.transcode_async(
-            &mut decoder,
-            &mut decode_mapper,
-            &mut decoded,
-            written,
-            4 - written,
-        ),
+        cancelled_input.transcode_async(&mut decoder, &mut decode_mapper, &mut decoded, written, 4 - written),
         0x5eed,
         4,
     );
     let second = complete_case(
-        cancelled_input.transcode_async(
-            &mut decoder,
-            &mut decode_mapper,
-            &mut decoded,
-            written,
-            4 - written,
-        ),
+        cancelled_input.transcode_async(&mut decoder, &mut decode_mapper, &mut decoded, written, 4 - written),
         0x5eed,
         2,
     )
@@ -1127,13 +943,9 @@ fn test_async_transcode_sequence_fixed_pending_wake_script() {
     let mut eof_decoder = EofTrailerDecoder::default();
     let mut eof_output = [0_u8; 2];
     let mut eof_mapper = |_error| io::Error::other("unexpected EOF decoder error");
-    let end =
-        complete(empty.transcode_async(&mut eof_decoder, &mut eof_mapper, &mut eof_output, 0, 2))
-            .expect("bridge should report empty-source EOF");
-    assert!(matches!(
-        end,
-        qubit_codec::AsyncTranscodeDecodeStep::EndOfInput
-    ));
+    let end = complete(empty.transcode_async(&mut eof_decoder, &mut eof_mapper, &mut eof_output, 0, 2))
+        .expect("bridge should report empty-source EOF");
+    assert!(matches!(end, qubit_codec::AsyncTranscodeDecodeStep::EndOfInput));
     let pending_eof = empty
         .transcode_eof_step(&mut eof_decoder, &mut eof_mapper, &mut eof_output, 0, 1)
         .expect("insufficient EOF output is progress");

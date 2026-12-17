@@ -92,11 +92,7 @@ where
     /// Panics when a codec reports `DecodeFailure::Incomplete` with a
     /// `required_total` above `Codec::MAX_DECODE_UNITS_PER_VALUE`, which
     /// violates the codec contract.
-    pub(in crate::transcode::io) fn read_one<C, M>(
-        &mut self,
-        codec: &mut C,
-        map_error: &mut M,
-    ) -> Result<C::Value>
+    pub(in crate::transcode::io) fn read_one<C, M>(&mut self, codec: &mut C, map_error: &mut M) -> Result<C::Value>
     where
         C: Codec<Unit = I::Item>,
         M: FnMut(C::DecodeError) -> Error,
@@ -107,13 +103,8 @@ where
             .try_reserve_capacity(min_units_per_value)
             .map_err(allocation_error)?;
         loop {
-            let Some(available) =
-                self.prepare_buffered_window(min_units_per_value, max_units_per_value)?
-            else {
-                return Err(Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "failed to decode complete value",
-                ));
+            let Some(available) = self.prepare_buffered_window(min_units_per_value, max_units_per_value)? else {
+                return Err(Error::new(ErrorKind::UnexpectedEof, "failed to decode complete value"));
             };
             let units = &self.input.unread()[..available];
             debug_assert!(units.len() >= min_units_per_value);
@@ -201,10 +192,9 @@ where
             Err(DecodeFailure::Invalid { source, consumed }) => {
                 self.reject::<C, M>(source, consumed, available, map_error)
             }
-            Err(DecodeFailure::Incomplete {
-                source,
-                required_total,
-            }) => self.handle_eof_incomplete::<C, M>(source, required_total, map_error),
+            Err(DecodeFailure::Incomplete { source, required_total }) => {
+                self.handle_eof_incomplete::<C, M>(source, required_total, map_error)
+            }
         }
     }
 
@@ -249,10 +239,7 @@ where
             }
             // SAFETY: `available` is the current unread length.
             unsafe { self.input.consume(available) };
-            return Err(Error::new(
-                ErrorKind::UnexpectedEof,
-                "failed to decode complete value",
-            ));
+            return Err(Error::new(ErrorKind::UnexpectedEof, "failed to decode complete value"));
         }
         debug_assert!(self.input.unread_len() >= min_units_per_value);
         Ok(Some(self.input.unread_len().min(max_units_per_value)))
@@ -278,12 +265,7 @@ where
     ///
     /// Returns `ErrorKind::InvalidData` when `consumed` exceeds `available`,
     /// because that consumption would move the window past its own bounds.
-    fn accept<Value>(
-        &mut self,
-        value: Value,
-        consumed: NonZeroUsize,
-        available: usize,
-    ) -> Result<Value> {
+    fn accept<Value>(&mut self, value: Value, consumed: NonZeroUsize, available: usize) -> Result<Value> {
         if consumed.get() > available {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -317,11 +299,7 @@ where
     /// `required_total` units readable, which contradicts an incomplete report,
     /// and propagates buffer growth and fill failures from the underlying
     /// input.
-    fn refill_after_incomplete(
-        &mut self,
-        required_total: NonZeroUsize,
-        available: usize,
-    ) -> Result<bool> {
+    fn refill_after_incomplete(&mut self, required_total: NonZeroUsize, available: usize) -> Result<bool> {
         let required_total = required_total.get();
         if available >= required_total {
             return Err(Error::new(
@@ -386,10 +364,7 @@ where
         }
         match source {
             Some(source) => Err(map_error(source)),
-            None => Err(Error::new(
-                ErrorKind::UnexpectedEof,
-                "failed to decode complete value",
-            )),
+            None => Err(Error::new(ErrorKind::UnexpectedEof, "failed to decode complete value")),
         }
     }
 

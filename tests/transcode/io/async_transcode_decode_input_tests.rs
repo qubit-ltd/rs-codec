@@ -77,8 +77,7 @@ impl AsyncInput for ChunkedAsyncInput {
         self.pending = true;
         let available = self.bytes.len().saturating_sub(self.position);
         let read = available.min(count).min(self.max_chunk);
-        output[index..index + read]
-            .copy_from_slice(&self.bytes[self.position..self.position + read]);
+        output[index..index + read].copy_from_slice(&self.bytes[self.position..self.position + read]);
         self.position += read;
         Poll::Ready(Ok(read))
     }
@@ -98,9 +97,7 @@ impl AsyncInput for FailingAsyncInput {
         _index: usize,
         _count: usize,
     ) -> Poll<qubit_io::TransferResult<usize>> {
-        Poll::Ready(Err(super::internal::transfer_error(io::Error::other(
-            "input failure",
-        ))))
+        Poll::Ready(Err(super::internal::transfer_error(io::Error::other("input failure"))))
     }
 }
 
@@ -351,9 +348,7 @@ impl Transcoder for EmptyEofDecoder {
     type Error = TranscodeDecodeError<TestDecodeError>;
 
     fn max_transcode_output_len(&self, input_len: usize) -> Result<usize, CapacityError> {
-        input_len
-            .checked_add(2)
-            .ok_or(CapacityError::OutputLengthOverflow)
+        input_len.checked_add(2).ok_or(CapacityError::OutputLengthOverflow)
     }
 
     fn reset(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::Error> {
@@ -505,11 +500,7 @@ impl Transcoder for EofNeedInputDecoder {
         _out: &mut [u16],
         _output_index: usize,
     ) -> Result<TranscodeProgress, Self::Error> {
-        Ok(TranscodeProgress::need_input(
-            nonzero(input.len() - index + 1),
-            0,
-            0,
-        ))
+        Ok(TranscodeProgress::need_input(nonzero(input.len() - index + 1), 0, 0))
     }
 
     fn transcode_eof(
@@ -520,11 +511,7 @@ impl Transcoder for EofNeedInputDecoder {
         _output_index: usize,
     ) -> Result<TranscodeProgress, Self::Error> {
         let remaining = input.len() - index - self.eof_read;
-        Ok(TranscodeProgress::need_input(
-            nonzero(remaining + 1),
-            self.eof_read,
-            0,
-        ))
+        Ok(TranscodeProgress::need_input(nonzero(remaining + 1), self.eof_read, 0))
     }
 
     fn finish(&mut self, _out: &mut [u16], _index: usize) -> Result<usize, Self::Error> {
@@ -736,8 +723,7 @@ fn test_async_transcode_decode_input_consume_panics_beyond_unread_window() {
 /// Verifies refilling across pending chunk boundaries before decoding.
 #[test]
 fn test_async_transcode_decode_input_refills_and_decodes() -> io::Result<()> {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12, 0x34], 1), 2);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12, 0x34], 1), 2);
     let mut decoder = PairDecoder;
     let mut output = [0_u16; 1];
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
@@ -787,8 +773,7 @@ fn test_async_transcode_wake_driver_repolls_only_after_notification() {
 
 #[test]
 fn test_async_transcode_wake_refill_completes_after_pending() {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x5a], 1), 1);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x5a], 1), 1);
     assert!(complete(input.fill_more_async()).expect("refill completes"));
     assert_eq!([0x5a], input.unread());
 }
@@ -852,17 +837,13 @@ fn test_async_transcode_wake_latest_refill_waker() {
     source.release();
     assert_eq!(0, a.0.load(Ordering::SeqCst));
     assert_eq!(1, b.0.load(Ordering::SeqCst));
-    assert!(matches!(
-        future.as_mut().poll(&mut cb),
-        Poll::Ready(Ok(true))
-    ));
+    assert!(matches!(future.as_mut().poll(&mut cb), Poll::Ready(Ok(true))));
 }
 
 /// Verifies EOF preserves an incomplete suffix for caller-defined policy.
 #[test]
 fn test_async_transcode_decode_input_preserves_incomplete_eof_suffix() -> io::Result<()> {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 2);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 2);
     assert!(!complete(input.fill_until_async(2))?);
     let mut decoder = PairDecoder;
     let mut output = [0_u16; 1];
@@ -918,11 +899,7 @@ fn test_async_transcode_decode_input_drives_complete_prefix_and_eof_tail() -> io
     };
     assert_eq!(TranscodeStatus::Complete, progress.status());
     written += progress.written();
-    assert_eq!(
-        0,
-        input.unread_len(),
-        "bridge already applied progress.read()"
-    );
+    assert_eq!(0, input.unread_len(), "bridge already applied progress.read()");
     assert_eq!(0x1234, output[1]);
 
     let second = complete(input.transcode_async(
@@ -935,17 +912,10 @@ fn test_async_transcode_decode_input_drives_complete_prefix_and_eof_tail() -> io
     let AsyncTranscodeDecodeStep::Progress(progress) = second else {
         panic!("the final source chunk should be decoded before EOF");
     };
-    assert!(matches!(
-        progress.status(),
-        TranscodeStatus::NeedInput { .. }
-    ));
+    assert!(matches!(progress.status(), TranscodeStatus::NeedInput { .. }));
     assert_eq!(0, progress.read());
     written += progress.written();
-    assert_eq!(
-        [0x56],
-        input.unread(),
-        "NeedInput retains the incomplete suffix"
-    );
+    assert_eq!([0x56], input.unread(), "NeedInput retains the incomplete suffix");
 
     assert!(
         !complete(input.fill_until_async(2))?,
@@ -969,11 +939,7 @@ fn test_async_transcode_decode_input_drives_complete_prefix_and_eof_tail() -> io
     )?;
     assert_eq!(TranscodeProgress::complete(1, 1), tail);
     written += tail.written();
-    assert_eq!(
-        0,
-        input.unread_len(),
-        "EOF tail must be consumed exactly once"
-    );
+    assert_eq!(0, input.unread_len(), "EOF tail must be consumed exactly once");
 
     written += input.finish(
         &mut decoder,
@@ -992,9 +958,7 @@ fn test_pair_and_tail_complete_stream_fits_the_public_bound() {
     let mut decoder = PairAndTailDecoder;
     let capacity = decoder.max_total_output_len(1).unwrap();
     let mut output = vec![0_u16; capacity];
-    let written = decoder
-        .transcode_complete_into(&[0x56], &mut output)
-        .unwrap();
+    let written = decoder.transcode_complete_into(&[0x56], &mut output).unwrap();
     output.truncate(written);
     assert_eq!(output, [0xaaaa, 0x56, 0xbbbb]);
     assert_eq!(written, 3);
@@ -1003,8 +967,7 @@ fn test_pair_and_tail_complete_stream_fits_the_public_bound() {
 /// Verifies the default EOF policy rejects an incomplete retained suffix.
 #[test]
 fn test_async_transcode_decode_input_strict_eof_rejects_incomplete_tail() -> io::Result<()> {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 2);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 2);
     assert!(!complete(input.fill_until_async(2))?);
     let mut decoder = PairDecoder;
     let mut output = [0_u16; 1];
@@ -1033,8 +996,7 @@ fn test_async_transcode_decode_input_commits_progress_before_later_pending() -> 
     let mut output = [0_u16; 2];
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
 
-    let mut future =
-        Box::pin(input.transcode_async(&mut decoder, &mut map_error, &mut output, 0, 2));
+    let mut future = Box::pin(input.transcode_async(&mut decoder, &mut map_error, &mut output, 0, 2));
     match poll_once(future.as_mut()) {
         Poll::Ready(Ok(AsyncTranscodeDecodeStep::Progress(progress))) => {
             assert_eq!(TranscodeProgress::complete(2, 1), progress);
@@ -1051,8 +1013,7 @@ fn test_async_transcode_decode_input_commits_progress_before_later_pending() -> 
 /// Verifies invalid transcoder progress becomes an invalid-data I/O error.
 #[test]
 fn test_async_transcode_decode_input_rejects_invalid_progress() -> io::Result<()> {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 1);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 1);
     let mut decoder = NoProgressDecoder;
     let mut output = [0_u16; 1];
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
@@ -1094,21 +1055,13 @@ fn test_async_transcode_decode_input_exposes_buffer_operations() -> io::Result<(
 /// Verifies constructor capacity requests and EOF refill behavior.
 #[test]
 fn test_async_transcode_decode_input_capacity_and_eof() -> io::Result<()> {
-    let input =
-        AsyncTranscodeDecodeInput::try_with_capacity(ChunkedAsyncInput::new(Vec::new(), 1), 3)?;
+    let input = AsyncTranscodeDecodeInput::try_with_capacity(ChunkedAsyncInput::new(Vec::new(), 1), 3)?;
     assert!(input.capacity() >= 3);
     assert!(format!("{input:?}").contains("AsyncTranscodeDecodeInput"));
 
-    assert!(
-        AsyncTranscodeDecodeInput::try_with_capacity(
-            ChunkedAsyncInput::new(Vec::new(), 1),
-            usize::MAX,
-        )
-        .is_err()
-    );
+    assert!(AsyncTranscodeDecodeInput::try_with_capacity(ChunkedAsyncInput::new(Vec::new(), 1), usize::MAX,).is_err());
 
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 1);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12], 1), 1);
     assert!(!complete(input.fill_until_async(2))?);
     assert_eq!([0x12], input.unread());
     assert!(!complete(input.fill_more_async())?);
@@ -1141,14 +1094,8 @@ fn test_async_transcode_decode_input_runs_decoder_lifecycle() -> io::Result<()> 
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
     let mut output = [0_u16; 3];
 
-    assert_eq!(
-        1,
-        input.reset(&mut decoder, &mut map_error, &mut output, 1, 1)?
-    );
-    assert_eq!(
-        1,
-        input.finish(&mut decoder, &mut map_error, &mut output, 2, 1)?
-    );
+    assert_eq!(1, input.reset(&mut decoder, &mut map_error, &mut output, 1, 1)?);
+    assert_eq!(1, input.finish(&mut decoder, &mut map_error, &mut output, 2, 1)?);
     assert_eq!([0, 0xaaaa, 0xbbbb], output);
     let error = input
         .reset(&mut decoder, &mut map_error, &mut output, 0, 0)
@@ -1192,8 +1139,7 @@ fn test_async_transcode_decode_input_reads_and_reports_eof() -> io::Result<()> {
 
 #[test]
 fn test_async_transcode_decode_input_transcode_eof_step_consumes_buffered_tail() -> io::Result<()> {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x5a], 1), 1);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x5a], 1), 1);
     assert!(complete(input.fill_more_async())?);
     let mut decoder = EofTailDecoder;
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
@@ -1345,8 +1291,7 @@ fn test_async_transcode_decode_input_maps_refill_errors() -> io::Result<()> {
     assert_eq!(io::ErrorKind::Other, error.kind());
 
     let mut input = AsyncTranscodeDecodeInput::new(ChunkedAsyncInput::new(Vec::new(), 1));
-    let error =
-        complete(input.fill_until_async(usize::MAX)).expect_err("impossible capacity must fail");
+    let error = complete(input.fill_until_async(usize::MAX)).expect_err("impossible capacity must fail");
     assert_eq!(io::ErrorKind::OutOfMemory, error.kind());
     Ok(())
 }
@@ -1355,8 +1300,7 @@ fn test_async_transcode_decode_input_maps_refill_errors() -> io::Result<()> {
 /// progress.
 #[test]
 fn test_async_transcode_decode_input_poll_transcode_commits_progress_after_pending() {
-    let mut input =
-        AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12, 0x34], 1), 2);
+    let mut input = AsyncTranscodeDecodeInput::with_capacity(ChunkedAsyncInput::new(vec![0x12, 0x34], 1), 2);
     let mut context = Context::from_waker(Waker::noop());
     let mut decoder = PairDecoder;
     let mut map_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
@@ -1388,10 +1332,7 @@ fn test_async_transcode_decode_input_poll_transcode_commits_progress_after_pendi
     );
 
     assert!(
-        matches!(
-            ready,
-            Poll::Ready(Ok(AsyncTranscodeDecodeStep::Progress(_)))
-        ),
+        matches!(ready, Poll::Ready(Ok(AsyncTranscodeDecodeStep::Progress(_)))),
         "polling again after the source unblocks must commit one progress step, got {ready:?}"
     );
 }

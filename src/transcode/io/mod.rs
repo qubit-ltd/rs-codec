@@ -1,3 +1,10 @@
+// =============================================================================
+//    Copyright (c) 2026 Haixing Hu.
+//
+//    SPDX-License-Identifier: Apache-2.0
+//
+//    Licensed under the Apache License, Version 2.0.
+// =============================================================================
 //! Buffered synchronous and asynchronous I/O adapters for transcoders.
 //!
 //! I/O failures from [`qubit_io`] are wrapped in [`std::io::Error`] at the
@@ -24,17 +31,10 @@
 //! data; reconcile `Indeterminate` with the destination before replaying any
 //! retained items.
 
-// =============================================================================
-//    Copyright (c) 2026 Haixing Hu.
-//
-//    SPDX-License-Identifier: Apache-2.0
-//
-//    Licensed under the Apache License, Version 2.0.
-// =============================================================================
-
 mod async_transcode_decode_input;
 mod async_transcode_decode_step;
 mod async_transcode_encode_output;
+mod eof_phase;
 mod internal;
 mod transcode_decode_input;
 mod transcode_encode_output;
