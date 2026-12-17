@@ -40,10 +40,15 @@ use crate::Transcoder;
 /// source-consumption commit boundary.
 ///
 /// Cancellation and pending-output recovery assume that wrapped I/O calls
-/// obey their normal return contracts. This adapter does not track poisoning
-/// or indeterminate delivery after an inner I/O panic. If such a panic is
-/// caught, reconcile external side effects before retrying or replaying
-/// pending units.
+/// obey their normal return contracts. `Exact` delivery progress leaves a
+/// deterministic pending suffix after the confirmed written prefix; callers
+/// can recover that suffix from `into_parts`. An indeterminate outcome must be
+/// checked even when no units remain buffered. This adapter does not track
+/// poisoning or indeterminate delivery after an inner I/O panic. If an unwind
+/// is caught, the caller must audit external side effects before retrying or
+/// replaying pending units. Recovery of older pending units is distinct from
+/// progress on the current transcode call: a failure while draining older
+/// units does not imply that the current input was consumed.
 ///
 /// # Type Parameters
 ///
@@ -277,10 +282,13 @@ where
     /// units that must be delivered before the logical stream can continue.
     ///
     /// Recovery assumes that wrapped I/O calls obey their normal return
-    /// contracts. If an inner I/O panic is caught, the pending units may
-    /// overlap a prefix already delivered. The buffer does not track this
-    /// indeterminate delivery; reconcile external side effects before
-    /// retrying or replaying those units.
+    /// contracts. With exact progress, the confirmed written prefix is removed
+    /// and `Pending` contains the deterministic undelivered suffix. If an inner
+    /// I/O panic is caught, retained units may overlap a prefix already
+    /// delivered. `Indeterminate` must be audited even when its buffer is
+    /// empty; reconcile external side effects before deciding whether replay is
+    /// safe. Pending delivery from an earlier call is separate from progress on
+    /// the current transcode call.
     ///
     /// # Returns
     ///
@@ -305,12 +313,16 @@ where
     /// # Returns
     ///
     /// Returns `Ok(())` after pending units are delivered and the sink is
-    /// flushed.
+    /// flushed. This includes older pending units as well as units committed
+    /// by earlier transcode calls; it does not report progress for a current
+    /// input slice.
     ///
     /// # Errors
     ///
-    /// Returns output-delivery or flush errors from the wrapped output. A
-    /// failed delivery retains every unit that was not accepted.
+    /// Returns output-delivery or flush errors from the wrapped output. Exact
+    /// progress removes the confirmed prefix and leaves a deterministic
+    /// pending suffix. An indeterminate delivery requires external-effect
+    /// reconciliation, even if recovery returns an empty buffer.
     pub async fn flush_async(&mut self) -> Result<()> {
         self.output.flush_async().await.map_err(transfer_error_to_io)
     }
@@ -319,12 +331,16 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `Ok(())` when the pending buffer is empty.
+    /// Returns `Ok(())` when older pending units have been delivered. This
+    /// method does not flush the wrapped sink or report progress for a current
+    /// transcode input slice.
     ///
     /// # Errors
     ///
-    /// Returns output-delivery errors from the wrapped output. A failed
-    /// delivery retains every unit that was not accepted.
+    /// Returns output-delivery errors from the wrapped output. Exact progress
+    /// leaves the deterministic suffix after the confirmed prefix pending. An
+    /// indeterminate delivery requires external-effect reconciliation, even if
+    /// recovery returns an empty buffer.
     pub async fn drain_async(&mut self) -> Result<()> {
         let capacity = self.output.capacity();
         self.output

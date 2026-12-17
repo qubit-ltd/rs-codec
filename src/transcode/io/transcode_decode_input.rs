@@ -51,9 +51,12 @@ use crate::codec::assert_unit_bounds;
 ///
 /// This type owns only the unit-level [`qubit_io::BufferedInput`]; it stores no
 /// decoder-internal state. It records whether an EOF operation stopped at an
-/// output-capacity boundary at the current buffer tail. If a caller switches
-/// decoders after EOF [`TranscodeStatus::NeedOutput`] without consuming or
-/// repositioning the buffer, it must call [`Self::clear_eof_retry`] first.
+/// output-capacity boundary at the current buffer tail, or completed EOF for
+/// that window. An empty tail is dispatched on the first EOF step, while a
+/// later `Complete` is deduplicated until the window changes or the phase is
+/// explicitly cleared. If a caller switches decoders after EOF
+/// [`TranscodeStatus::NeedOutput`] without consuming or repositioning the
+/// buffer, it must call [`Self::clear_eof_retry`] first.
 ///
 /// # Type Parameters
 ///
@@ -446,14 +449,14 @@ where
         }
     }
 
-    /// Clears the pending EOF retry boundary without changing buffered units.
+    /// Clears the EOF phase without changing buffered units.
     ///
     /// Call this when abandoning a decoder after EOF returned
-    /// [`TranscodeStatus::NeedOutput`] and switching to another decoder while
-    /// leaving the unread buffer tail and input position unchanged. The next
-    /// batch [`Self::transcode`] call will then invoke ordinary streaming
-    /// decoding. This method does not reset or otherwise modify any decoder
-    /// state.
+    /// [`TranscodeStatus::NeedOutput`] or `Complete` and switching to another
+    /// decoder while leaving the unread buffer tail and input position
+    /// unchanged. Clearing the phase allows the next batch [`Self::transcode`]
+    /// call to resume ordinary decoding or dispatch EOF again. This method
+    /// does not reset or otherwise modify decoder state.
     #[inline]
     pub fn clear_eof_retry(&mut self) {
         self.eof_phase = EofPhase::Open;
@@ -761,9 +764,10 @@ where
     ///
     /// This method does not read or consume buffered input units.
     /// `TranscodeDecodeInput` stores no decoder-internal state, so resetting a
-    /// decoder does not clear a pending EOF retry boundary. If switching to a
-    /// different decoder after EOF `NeedOutput` without consuming or
-    /// repositioning the buffer, call [`Self::clear_eof_retry`] first.
+    /// decoder does not clear the EOF phase, whether it is awaiting a retry
+    /// after `NeedOutput` or already `Complete`. If switching to a different
+    /// decoder at the same buffer position, call [`Self::clear_eof_retry`]
+    /// first.
     ///
     /// # Type Parameters
     ///
@@ -1188,7 +1192,12 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped input or buffer errors.
+    /// Propagates wrapped input or buffer errors. A failure leaves the
+    /// destination unchanged; confirmed bytes already buffered remain
+    /// available for a later read. Raw input failures reopen the EOF window
+    /// when unread data changed or the failure reports progress, recovery, or
+    /// an unknown location. An exact zero-progress failure with an unchanged
+    /// buffer preserves the existing EOF phase.
     #[inline]
     fn read(&mut self, output: &mut [u8]) -> Result<usize> {
         if output.is_empty() {

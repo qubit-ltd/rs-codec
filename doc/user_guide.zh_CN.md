@@ -427,6 +427,8 @@ qubit-io = { version = "^0.21", path = "../rs-io" }
 
 EOF step 只接受 `Complete` 或 `NeedOutput`。如果自定义 decoder 在 EOF 后仍成功返回 `NeedInput`，bridge 返回 `InvalidData`，且不提交该进度的源消费。此校验不回滚 decoder 状态或 decoder 已写入的输出。
 
+即使 unread 尾部为空，首次 EOF 派发仍有意义：decoder 可以输出保存在自身状态中的数据。同一输入窗口一旦返回 `Complete`，后续非零批量读取和显式 EOF step 都会去重，直到输入上下文发生变化。`clear_eof_retry()` 会清除 `NeedOutput` 待重试阶段或 `Complete` 阶段；即使位置不变也会清除。重置 decoder 不会清除 EOF 阶段。原始 `read_unchecked` 失败后，如果 unread 窗口变化、错误报告了进度、需要恢复，或底层位置未知，就会重新打开 EOF 阶段；若窗口没变且错误精确报告零进度，则保留原阶段。标准 `Read::read` 会先在内部准备数据再复制，因此 refill 失败时调用方目标缓冲区保持不变，已确认并留在内部缓冲区的前缀可在后续读取。只有可直接安全重试且精确零进度的中断才会映射成 `Interrupted`；其他中断使用不会触发标准库自动重试的外层错误类型，并保留结构化错误源。
+
 批量 decode `transcode` 的返回数量不能作为完成信号：短返回（包括零）可能表示 decoder 需要更大的连续输出范围。扩展输出容量后重试，或使用 `transcode_step` 与 `transcode_eof_step` 观察停止原因和所需容量。step 方法详见 [`TranscodeDecodeInput` Rustdoc](../src/transcode/io/transcode_decode_input.rs)。
 
 异步输入先 reset decoder 并收集实际输出。每次 `AsyncTranscodeDecodeInput::poll_transcode` 返回 progress 后，bridge 已应用 `read()`；调用方只需按 `written()` 推进输出游标，不能再次消费源输入。遇到 `NeedInput { required }` 时，等待 `fill_until_async(required.get())`：返回 `true` 就继续普通 poll；返回 `false` 表示 EOF 已确认，同时保留不足长度的 unread 尾部。把尾部交给 `transcode_eof_step`，逐步收集 `written()`，遇到 `NeedOutput` 时提供足够空间重试。如果 `poll_transcode` 返回 `AsyncTranscodeDecodeStep::EndOfInput`，即使 unread buffer 为空也要调用 `transcode_eof_step`；decoder 可能需要依据内部保留状态处理 EOF 并产出结果。EOF 步骤返回 `Complete` 后调用 `finish` 并收集其输出。策略分支可能预检完整动作的保守输出容量，因此即使 `Skip` 或 `Reject` 也可能先返回 `NeedOutput`。详见 [`AsyncTranscodeDecodeInput` Rustdoc](../src/transcode/io/async_transcode_decode_input.rs)。
@@ -511,6 +513,12 @@ fn main() -> Result<(), Error> {
 错误不提供通用事务回滚或完整进度。范围或容量预检错误发生在 encoder 调用前，但准备容量时可能已交付旧 pending；sink 交付错误遵循底层输出的 pending 与恢复契约。如果 encoder 或进度验证失败，encoder 可能已经推进，但失败调用写入的单位不会提交到该 bridge 的 pending 输出。除非具体 encoder 定义了恢复协议，否则不要从原输入范围起点重放。成功的 reset 可以开始新的逻辑流，但不能撤销旧流已交付的输出。
 
 `write_encoded_with` 的完整单值生命周期遵循相同边界。容量规划发生在 codec 运行前，但准备 spare buffer 时可能先交付旧 pending。reset、encode 或 finish 出错时，本次调用写入的单位不会提交；codec 状态不会回滚，准备容量时已经交付的旧输出也无法撤销。成功写入的单位只会加入 pending，并按正常输出契约交付给 sink。发生错误后，只有在具体 codec 定义了状态恢复方式时才重试。
+
+使用标准库 `Write` 时，`write` 可能只接收当前 spare buffer 能容纳的输入前缀，并返回短写数量。必须完整接收输入时使用 `write_all`；它会累计当前输入的进度。如果在接收本次输入前交付旧 pending 失败，返回结构化错误，但这不代表本次输入已有进度。需要立即刷新 sink 时显式调用 `flush`。成功的 `flush` 会排空 pending 字节，但不会结束 encoder 流。同步 adapter 析构时只会尽力排空；错误无法从 `Drop` 返回。
+
+恢复时，`Pending` 表示已确认准确进度：已接受的前缀已移除，返回缓冲区是确定未交付的后缀。结合是否通过 wrapped output 直接改动过缓冲区，再决定是否重试该后缀。`Indeterminate` 表示底层调用发生 unwind、错误未提供精确已接受前缀，或报告了不可能的数量。即使 `Indeterminate` 缓冲区为空，也不能据此断定外部没有副作用；重放前先核对 sink 或其他外部效果。应检查结构化错误源和恢复状态，不要只看外层 `io::ErrorKind`。
+
+异步 adapter 将 `drain_async`（交付 pending 单元）和 `flush_async`（交付 pending 并刷新 sink）分开。等待期间取消操作时，已提交到 adapter 的单元仍会保留。若 wrapped I/O 调用 panic，且调用方用 `catch_unwind` 捕获，应检查恢复状态并核对外部效果后再决定是否重试；adapter 无法判断 sink 是否在 unwind 前接收了部分数据。旧 pending 的交付与当前转码输入的进度彼此独立：某次操作开始前排空旧数据失败，不代表该操作消费了输入。处理标准 I/O 错误时，可沿 `io::Error` 的 source 链检查结构化的 `qubit_io::TransferError`。为避免不安全的自动重试，带进度或需要恢复的中断，其外层 `ErrorKind` 可能与底层中断类型不同。
 
 单值解码方法 `read_decoded_with`、`read_decoded_lifecycle_with` 和
 `read_decoded_lifecycle_with_scratch` 对 mapper 映射后的 codec 错误也使用相同的阶段包装。

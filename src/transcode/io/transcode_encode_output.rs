@@ -112,7 +112,9 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 ///
 /// `finish` commits final units, drains the buffered output, and flushes the
 /// wrapped sink. Use `finish_to_buffer` followed by `flush` when those steps
-/// need to be controlled separately.
+/// need to be controlled separately. Dropping the adapter attempts a
+/// best-effort drain, but ignores errors because `Drop` cannot report them;
+/// call `flush` or recover with `into_parts` when delivery must be observable.
 #[must_use = "flush or recover pending output before dropping the adapter"]
 pub struct TranscodeEncodeOutput<O>
 where
@@ -282,11 +284,13 @@ where
 
     /// Consumes this adapter without flushing the wrapped output.
     ///
-    /// This method does not call [`Self::flush`] and performs no I/O. `Pending`
-    /// units were not reported as written and may be retried. `Indeterminate`
-    /// means an inner I/O call unwound, a write returned a non-`Interrupted`
-    /// error, or a write reported an impossible count, so external effects may
-    /// have occurred; do not replay retained units automatically.
+    /// This method does not call [`Self::flush`] and performs no I/O. For
+    /// `Pending`, a confirmed accepted prefix has been removed and the returned
+    /// buffer is the deterministic undelivered suffix, which may be retried.
+    /// `Indeterminate` means an inner I/O call unwound, a write returned an
+    /// error without exact accepted-prefix information, or a write reported an
+    /// impossible count. Reconcile external effects before replaying retained
+    /// units, even when that buffer is empty.
     ///
     /// # Returns
     ///
@@ -916,7 +920,9 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped-output errors when buffer delivery is needed.
+    /// Propagates wrapped-output errors when buffer delivery is needed. A
+    /// pending-delivery failure occurs before this call accepts any bytes from
+    /// `input`; inspect the structured source and recovery state before retrying.
     #[inline]
     fn write(&mut self, input: &[u8]) -> Result<usize> {
         if input.is_empty() {
@@ -942,7 +948,9 @@ where
     /// # Errors
     ///
     /// Propagates output errors and returns `WriteZero` if output stops
-    /// progressing.
+    /// progressing. Progress for the current `input` is aggregated separately
+    /// from delivery of older pending units; an older-pending failure does not
+    /// mean any of this call's input was accepted.
     ///
     /// # Panics
     ///
@@ -959,7 +967,8 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped-output flush errors.
+    /// Propagates wrapped-output flush errors. Use this explicit boundary when
+    /// the caller needs delivery and sink flushing to finish before continuing.
     #[inline]
     fn flush(&mut self) -> Result<()> {
         TranscodeEncodeOutput::flush(self)
