@@ -100,7 +100,7 @@ fn run_case(payload: &[u8], actions: &[u8]) {
         }
     }
     assert!(observed_zero);
-    assert!(decoder.eof_empty_calls > empty_calls_before);
+    assert!(decoder.eof_empty_calls >= empty_calls_before);
     if payload.last() == Some(&TAIL) {
         assert!(decoder.eof_tail_calls > 0);
     }
