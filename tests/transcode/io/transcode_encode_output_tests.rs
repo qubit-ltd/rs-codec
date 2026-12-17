@@ -2762,7 +2762,11 @@ fn test_write_all_old_pending_interruption_is_drain_with_zero_current_progress()
     };
     assert_eq!(qubit_io::TransferProgress::AtLeast(0), cause.progress());
     assert!(output.inner().bytes.is_empty());
-    assert_eq!(1, output.inner().calls, "only the old pending delivery reached the sink");
+    assert_eq!(
+        1,
+        output.inner().calls,
+        "only the old pending delivery reached the sink"
+    );
 }
 
 #[test]

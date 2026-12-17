@@ -969,9 +969,7 @@ where
         if input.is_empty() {
             return Ok(());
         }
-        self.output
-            .write_fully(input)
-            .map_err(standard_transfer_error_to_io)
+        self.output.write_fully(input).map_err(standard_transfer_error_to_io)
     }
 
     /// Flushes buffered bytes to the wrapped output without finishing an

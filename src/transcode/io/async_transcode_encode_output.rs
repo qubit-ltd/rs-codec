@@ -288,9 +288,9 @@ where
     /// and `Pending` contains the deterministic undelivered suffix of
     /// adapter-owned units. If an inner I/O panic is caught, retained units may
     /// overlap a prefix already delivered. `Indeterminate` must be audited even
-    /// when its buffer is empty; reconcile external side effects before deciding
-    /// whether replay is safe. Pending delivery from an earlier call is
-    /// separate from progress on the current transcode call.
+    /// when its buffer is empty; reconcile external side effects before
+    /// deciding whether replay is safe. Pending delivery from an earlier call
+    /// is separate from progress on the current transcode call.
     ///
     /// # Returns
     ///

@@ -43,6 +43,10 @@ pub(super) fn transfer_error_to_io(error: TransferError) -> Error {
 /// Only a direct interrupted I/O failure with exact zero progress and no
 /// recovery requirement retains `Interrupted`; other interrupted failures
 /// become `Other` while keeping the structured transfer error as their source.
+///
+/// # Parameters
+///
+/// - `error`: Structured transfer failure to convert for a standard I/O call.
 pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
     let retryable = matches!(
         &error,

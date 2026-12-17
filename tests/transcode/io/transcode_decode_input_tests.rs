@@ -2070,10 +2070,7 @@ fn test_std_read_returns_cached_short_prefix_before_next_source_failure() {
 #[test]
 fn test_std_read_exact_reads_across_short_buffer_windows() {
     let source = ScriptedReadInput {
-        events: VecDeque::from([
-            ScriptedReadEvent::Bytes(vec![7]),
-            ScriptedReadEvent::Bytes(vec![8]),
-        ]),
+        events: VecDeque::from([ScriptedReadEvent::Bytes(vec![7]), ScriptedReadEvent::Bytes(vec![8])]),
         calls: 0,
     };
     let mut input = TranscodeDecodeInput::with_capacity(source, 1);
@@ -2249,16 +2246,26 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
     let mut mapper = map_error;
     if retry_pending {
         let mut decoder = EmptyRetryEofDecoder::default();
-        assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap());
+        assert_eq!(
+            0,
+            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
+        );
         assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     } else {
         let mut decoder = EmptyEofDecoder::default();
         let mut complete_output = [0_u32; 2];
-        assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut complete_output, 0, 2).unwrap());
+        assert_eq!(
+            2,
+            input
+                .transcode(&mut decoder, &mut mapper, &mut complete_output, 0, 2)
+                .unwrap()
+        );
         assert!(format!("{input:?}").contains("eof_phase: Complete"));
     }
 
-    let error = input.fill_until(1).expect_err("uncertain zero-count refill should fail");
+    let error = input
+        .fill_until(1)
+        .expect_err("uncertain zero-count refill should fail");
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert!(input.unread().is_empty());
     assert!(format!("{input:?}").contains("eof_phase: Open"));
@@ -2274,10 +2281,14 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
 
     let error = if retry_pending {
         let mut decoder = EmptyRetryEofDecoder::default();
-        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap_err()
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
+            .unwrap_err()
     } else {
         let mut decoder = EmptyEofDecoder::default();
-        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap_err()
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
+            .unwrap_err()
     };
     assert_eq!(ErrorKind::InvalidData, error.kind());
 }

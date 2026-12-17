@@ -1166,12 +1166,21 @@ where
         result.map_err(transfer_error_to_io)
     }
 
-    fn update_eof_phase<T>(
-        &mut self,
-        unread_before: usize,
-        consumed: bool,
-        result: &TransferResult<T>,
-    ) {
+    /// Reopens the EOF window when the refill changed buffered input or left
+    /// transfer progress or recovery state that makes the prior EOF result
+    /// stale.
+    ///
+    /// # Type Parameters
+    ///
+    /// - `T`: Successful value returned by the underlying transfer.
+    ///
+    /// # Parameters
+    ///
+    /// - `unread_before`: Number of unread units before the underlying
+    ///   operation.
+    /// - `consumed`: Whether that operation consumed buffered input.
+    /// - `result`: Structured result of the underlying transfer.
+    fn update_eof_phase<T>(&mut self, unread_before: usize, consumed: bool, result: &TransferResult<T>) {
         let window_changed = self.unread_len() != unread_before;
         let should_reopen = window_changed
             || consumed
@@ -1184,6 +1193,12 @@ where
     }
 }
 
+/// Checks whether a transfer error or one of its sources requires position
+/// recovery.
+///
+/// # Parameters
+///
+/// - `error`: Transfer failure whose source chain is inspected.
 fn transfer_error_requires_recovery(error: &qubit_io::TransferError) -> bool {
     let mut source: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(cause) = source {
@@ -1248,7 +1263,8 @@ where
             }
         }
         let count = self.unread_len().min(output.len());
-        // SAFETY: The full output slice is valid and count does not exceed its length.
+        // SAFETY: The full output slice is valid and count does not exceed its
+        // length.
         let read = unsafe { self.input.read_unchecked(output, 0, count) }.map_err(transfer_error_to_io)?;
         if read > 0 {
             self.eof_phase = EofPhase::Open;
