@@ -35,6 +35,7 @@ struct ChunkedAsyncOutput {
     pending: bool,
     flushed: bool,
     failed: bool,
+    uncertain_failure: bool,
     flush_pending: bool,
     flush_fail_once: bool,
     flush_calls: usize,
@@ -49,6 +50,7 @@ impl ChunkedAsyncOutput {
             pending: true,
             flushed: false,
             failed: false,
+            uncertain_failure: false,
             flush_pending: false,
             flush_fail_once: false,
             flush_calls: 0,
@@ -65,9 +67,15 @@ impl AsyncOutput for ChunkedAsyncOutput {
         input: &[u8],
         index: usize,
         count: usize,
-    ) -> Poll<io::Result<usize>> {
+    ) -> Poll<qubit_io::TransferResult<usize>> {
         if self.failed {
-            return Poll::Ready(Err(io::Error::other("output failure")));
+            let error = io::Error::other("output failure");
+            let error = if self.uncertain_failure {
+                super::internal::uncertain_transfer_error(error)
+            } else {
+                super::internal::transfer_error(error)
+            };
+            return Poll::Ready(Err(error));
         }
         if self.pending {
             self.pending = false;
@@ -80,7 +88,10 @@ impl AsyncOutput for ChunkedAsyncOutput {
         Poll::Ready(Ok(written))
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<qubit_io::TransferResult<()>> {
         self.flush_calls += 1;
         if self.flush_pending {
             self.flush_pending = false;
@@ -89,7 +100,9 @@ impl AsyncOutput for ChunkedAsyncOutput {
         }
         if self.flush_fail_once {
             self.flush_fail_once = false;
-            return Poll::Ready(Err(io::Error::other("flush fixture failure")));
+            return Poll::Ready(Err(super::internal::transfer_error(io::Error::other(
+                "flush fixture failure",
+            ))));
         }
         self.flushed = true;
         Poll::Ready(Ok(()))
@@ -142,19 +155,32 @@ impl Transcoder for AtomicTailEncoder {
         output: &mut [u8],
         output_index: usize,
     ) -> Result<TranscodeProgress, Self::Error> {
-        TranscodeFailure::ensure_transcode_indices(input.len(), input_index, output.len(), output_index)?;
+        TranscodeFailure::ensure_transcode_indices(
+            input.len(),
+            input_index,
+            output.len(),
+            output_index,
+        )?;
         let source = &input[input_index..];
         let target = &mut output[output_index..];
         if source.is_empty() {
             return Ok(TranscodeProgress::complete(0, 0));
         }
         if target.is_empty() {
-            return Ok(TranscodeProgress::need_output(utils_crate::nonzero(1), 0, 0));
+            return Ok(TranscodeProgress::need_output(
+                utils_crate::nonzero(1),
+                0,
+                0,
+            ));
         }
         target[0] = source[0];
         let remaining = source.len() - 1;
         if target.len() - 1 < remaining {
-            return Ok(TranscodeProgress::need_output(utils_crate::nonzero(remaining), 1, 1));
+            return Ok(TranscodeProgress::need_output(
+                utils_crate::nonzero(remaining),
+                1,
+                1,
+            ));
         }
         target[1..source.len()].copy_from_slice(&source[1..]);
         Ok(TranscodeProgress::complete(source.len(), source.len()))
@@ -179,7 +205,10 @@ fn test_successful_reset_clears_previous_output_requirement() -> io::Result<()> 
         complete(output.reset_async(&mut encoder, &mut mapper))?;
         let input = [7_u8; 17];
         let progress = complete(output.transcode_async(&mut encoder, &mut mapper, &input, 0, 17))?;
-        assert_eq!(TranscodeProgress::need_output(utils_crate::nonzero(16), 1, 1), progress);
+        assert_eq!(
+            TranscodeProgress::need_output(utils_crate::nonzero(16), 1, 1),
+            progress
+        );
         assert_eq!(8, output.capacity());
         assert_eq!(1, output.pending_len());
         output.inner_mut().failed = true;
@@ -218,7 +247,10 @@ fn test_failed_reset_keeps_previous_output_requirement() -> io::Result<()> {
     complete(output.reset_async(&mut encoder, &mut mapper))?;
     let input = [7_u8; 17];
     let first = complete(output.transcode_async(&mut encoder, &mut mapper, &input, 0, 17))?;
-    assert_eq!(TranscodeProgress::need_output(utils_crate::nonzero(16), 1, 1), first);
+    assert_eq!(
+        TranscodeProgress::need_output(utils_crate::nonzero(16), 1, 1),
+        first
+    );
     encoder.fail_reset = true;
     assert!(complete(output.reset_async(&mut encoder, &mut mapper)).is_err());
     output.inner_mut().failed = true;
@@ -585,16 +617,28 @@ impl TranscodeEncoder for BoundaryEncoder {
 fn test_encode_error_commit_boundary_async_poll() -> io::Result<()> {
     let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(8), 8);
     let mut encoder = BoundaryEncoder::default();
-    let mut map_error = |error: TranscodeEncodeError<AsyncBoundaryError, u8>| io::Error::other(error);
+    let mut map_error =
+        |error: TranscodeEncodeError<AsyncBoundaryError, u8>| io::Error::other(error);
     assert_eq!(
         TranscodeProgress::complete(1, 1),
         complete(output.transcode_async(&mut encoder, &mut map_error, &[0x11], 0, 1))?,
         "the first poll commits one input and output unit"
     );
-    assert_eq!(1, output.pending_len(), "the first encoded unit is pending delivery");
+    assert_eq!(
+        1,
+        output.pending_len(),
+        "the first encoded unit is pending delivery"
+    );
 
     let mut context = Context::from_waker(Waker::noop());
-    match Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut map_error, &[0x22, u8::MAX], 0, 2) {
+    match Pin::new(&mut output).poll_transcode(
+        &mut context,
+        &mut encoder,
+        &mut map_error,
+        &[0x22, u8::MAX],
+        0,
+        2,
+    ) {
         Poll::Ready(Err(error)) => {
             assert_eq!(
                 io::ErrorKind::Other,
@@ -604,7 +648,9 @@ fn test_encode_error_commit_boundary_async_poll() -> io::Result<()> {
             assert!(
                 error
                     .get_ref()
-                    .and_then(|source| { source.downcast_ref::<TranscodeEncodeError<AsyncBoundaryError, u8>>() })
+                    .and_then(|source| {
+                        source.downcast_ref::<TranscodeEncodeError<AsyncBoundaryError, u8>>()
+                    })
                     .and_then(TranscodeEncodeError::domain_ref)
                     == Some(&AsyncBoundaryError)
             );
@@ -631,7 +677,8 @@ fn test_encode_error_commit_boundary_async_poll() -> io::Result<()> {
 }
 
 #[test]
-fn test_async_transcode_encode_output_preserves_lifecycle_output_across_pending() -> io::Result<()> {
+fn test_async_transcode_encode_output_preserves_lifecycle_output_across_pending() -> io::Result<()>
+{
     let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(1), 1);
     let mut encoder = CopyEncoder;
     let mut map_error = |_| io::Error::other("copy encoder cannot fail");
@@ -651,7 +698,9 @@ fn test_async_transcode_encode_output_preserves_lifecycle_output_across_pending(
     complete(output.flush_async())?;
 
     let (inner, pending) = output.into_parts();
-    assert!(pending.is_empty());
+    assert!(
+        matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty())
+    );
     assert_eq!(
         b"^ab!",
         inner.bytes.as_slice(),
@@ -712,7 +761,7 @@ impl AsyncOutput for LatestWakerOutput {
         input: &[u8],
         index: usize,
         count: usize,
-    ) -> Poll<io::Result<usize>> {
+    ) -> Poll<qubit_io::TransferResult<usize>> {
         let ready = {
             let mut gate = self.gate.lock().expect("wake gate lock");
             if !gate.ready {
@@ -727,7 +776,10 @@ impl AsyncOutput for LatestWakerOutput {
         Poll::Ready(Ok(count))
     }
 
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_flush(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<qubit_io::TransferResult<()>> {
         let mut gate = self.gate.lock().expect("wake gate lock");
         if !gate.ready {
             gate.waker = Some(cx.waker().clone());
@@ -791,7 +843,8 @@ fn test_async_transcode_encode_output_commits_progress_before_later_pending() ->
     let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(1), 1);
     let mut encoder = CopyEncoder;
     let mut map_error = |_| io::Error::other("copy encoder cannot fail");
-    let mut future = Box::pin(output.transcode_async(&mut encoder, &mut map_error, &['a', 'b'], 0, 2));
+    let mut future =
+        Box::pin(output.transcode_async(&mut encoder, &mut map_error, &['a', 'b'], 0, 2));
 
     match poll_once(future.as_mut()) {
         Poll::Ready(Ok(progress)) => {
@@ -825,7 +878,11 @@ fn test_async_transcode_encode_output_applies_backpressure_before_next_step() ->
         complete(output.transcode_async(&mut encoder, &mut map_error, &['a', 'b'], 0, 2))?,
         "both source characters are committed before draining"
     );
-    assert_eq!(2, output.pending_len(), "both encoded bytes wait in the pending buffer");
+    assert_eq!(
+        2,
+        output.pending_len(),
+        "both encoded bytes wait in the pending buffer"
+    );
 
     output.inner_mut().pending = false;
     let calls_before_pending = encoder.transcode_calls;
@@ -855,8 +912,14 @@ fn test_async_transcode_encode_output_applies_backpressure_before_next_step() ->
     );
     complete(output.drain_async())?;
     let (inner, pending) = output.into_parts();
-    assert!(pending.is_empty());
-    assert_eq!(b"abc", inner.bytes.as_slice(), "drained output preserves input order");
+    assert!(
+        matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty())
+    );
+    assert_eq!(
+        b"abc",
+        inner.bytes.as_slice(),
+        "drained output preserves input order"
+    );
     Ok(())
 }
 
@@ -867,15 +930,26 @@ fn test_async_transcode_encode_output_exposes_buffer_operations() -> io::Result<
     assert!(output.capacity() >= 3);
     assert_eq!(0, output.pending_len(), "a new output buffer starts empty");
     assert!(format!("{output:?}").contains("AsyncTranscodeEncodeOutput"));
-    assert!(AsyncTranscodeEncodeOutput::try_with_capacity(ChunkedAsyncOutput::new(1), usize::MAX,).is_err());
+    assert!(
+        AsyncTranscodeEncodeOutput::try_with_capacity(ChunkedAsyncOutput::new(1), usize::MAX,)
+            .is_err()
+    );
 
     let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(1), 1);
     let mut encoder = CopyEncoder;
     let mut map_error = |_| io::Error::other("copy encoder cannot fail");
     let _ = complete(output.transcode_async(&mut encoder, &mut map_error, &['a'], 0, 1))?;
-    assert_eq!(1, output.pending_len(), "encoding queues one byte before draining");
+    assert_eq!(
+        1,
+        output.pending_len(),
+        "encoding queues one byte before draining"
+    );
     complete(output.drain_async())?;
-    assert_eq!(0, output.pending_len(), "draining clears the pending buffer");
+    assert_eq!(
+        0,
+        output.pending_len(),
+        "draining clears the pending buffer"
+    );
     assert_eq!(
         b"a",
         output.inner().bytes.as_slice(),
@@ -935,7 +1009,11 @@ fn test_async_transcode_encode_output_maps_capacity_errors() -> io::Result<()> {
     let mut encoder = FailingEncoder;
     let error = complete(output.transcode_async(&mut encoder, &mut map_error, &['a'], 0, 1))
         .expect_err("encoder errors must cross the asynchronous I/O boundary");
-    assert_eq!(io::ErrorKind::Other, error.kind(), "domain encoder errors map to Other");
+    assert_eq!(
+        io::ErrorKind::Other,
+        error.kind(),
+        "domain encoder errors map to Other"
+    );
 
     let mut output = AsyncTranscodeEncodeOutput::new(ChunkedAsyncOutput::new(1));
     let mut encoder = NeedInputEncoder;
@@ -959,8 +1037,8 @@ fn test_async_transcode_encode_output_maps_lifecycle_errors() -> io::Result<()> 
         overflow_reset_bound: true,
         ..Default::default()
     };
-    let error =
-        complete(output.reset_async(&mut encoder, &mut map_error)).expect_err("reset capacity failure must be mapped");
+    let error = complete(output.reset_async(&mut encoder, &mut map_error))
+        .expect_err("reset capacity failure must be mapped");
     assert_eq!(
         io::ErrorKind::InvalidData,
         error.kind(),
@@ -972,9 +1050,13 @@ fn test_async_transcode_encode_output_maps_lifecycle_errors() -> io::Result<()> 
         fail_reset: true,
         ..Default::default()
     };
-    let error =
-        complete(output.reset_async(&mut encoder, &mut map_error)).expect_err("reset domain failure must be mapped");
-    assert_eq!(io::ErrorKind::Other, error.kind(), "reset domain errors map to Other");
+    let error = complete(output.reset_async(&mut encoder, &mut map_error))
+        .expect_err("reset domain failure must be mapped");
+    assert_eq!(
+        io::ErrorKind::Other,
+        error.kind(),
+        "reset domain errors map to Other"
+    );
 
     let mut output = AsyncTranscodeEncodeOutput::new(ChunkedAsyncOutput::new(1));
     let mut encoder = LifecycleFailingEncoder {
@@ -994,9 +1076,13 @@ fn test_async_transcode_encode_output_maps_lifecycle_errors() -> io::Result<()> 
         fail_finish: true,
         ..Default::default()
     };
-    let error =
-        complete(output.finish_async(&mut encoder, &mut map_error)).expect_err("finish domain failure must be mapped");
-    assert_eq!(io::ErrorKind::Other, error.kind(), "finish domain errors map to Other");
+    let error = complete(output.finish_async(&mut encoder, &mut map_error))
+        .expect_err("finish domain failure must be mapped");
+    assert_eq!(
+        io::ErrorKind::Other,
+        error.kind(),
+        "finish domain errors map to Other"
+    );
 
     let mut output = AsyncTranscodeEncodeOutput::new(ChunkedAsyncOutput::new(1));
     let mut encoder = LifecycleFailingEncoder {
@@ -1052,6 +1138,45 @@ fn test_async_transcode_encode_output_propagates_delivery_errors() -> io::Result
 }
 
 #[test]
+fn test_async_into_parts_marks_failed_delivery_indeterminate() -> io::Result<()> {
+    let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(1), 1);
+    let mut encoder = CopyEncoder;
+    let mut map_error = |_| io::Error::other("copy encoder cannot fail");
+    let _ = complete(output.transcode_async(&mut encoder, &mut map_error, &['x'], 0, 1))?;
+    output.inner_mut().failed = true;
+    output.inner_mut().uncertain_failure = true;
+
+    let error = complete(output.drain_async()).expect_err("failed delivery must be reported");
+    assert_eq!(io::ErrorKind::InvalidData, error.kind());
+    assert!(
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+            .is_some()
+    );
+
+    let retry = complete(output.drain_async())
+        .expect_err("uncertain delivery must block automatic replay");
+    let retry_error = retry
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("retry failure should retain its structured recovery error");
+    assert!(matches!(
+        retry_error,
+        qubit_io::TransferError::RecoveryRequired { .. }
+    ));
+    assert!(output.inner().bytes.is_empty());
+
+    let (inner, recovery) = output.into_parts();
+    let qubit_io::BufferedOutputRecovery::Indeterminate(pending) = recovery else {
+        panic!("failed async delivery must require reconciliation");
+    };
+    assert!(inner.bytes.is_empty());
+    assert_eq!(b"x", pending.readable());
+    Ok(())
+}
+
+#[test]
 fn test_cancelled_lifecycle_preserves_pending_and_runs_once() -> io::Result<()> {
     for finishing in [false, true] {
         let mut output = AsyncTranscodeEncodeOutput::with_capacity(ChunkedAsyncOutput::new(1), 2);
@@ -1089,8 +1214,13 @@ fn test_cancelled_lifecycle_preserves_pending_and_runs_once() -> io::Result<()> 
         assert_eq!(usize::from(finishing), encoder.finish_calls);
         complete(output.flush_async())?;
         let (sink, pending) = output.into_parts();
-        assert!(pending.is_empty());
-        assert_eq!(if finishing { b"^a!" } else { b"^a^" }, sink.bytes.as_slice());
+        assert!(
+            matches!(pending, qubit_io::BufferedOutputRecovery::Pending(buffer) if buffer.is_empty())
+        );
+        assert_eq!(
+            if finishing { b"^a!" } else { b"^a^" },
+            sink.bytes.as_slice()
+        );
     }
     Ok(())
 }

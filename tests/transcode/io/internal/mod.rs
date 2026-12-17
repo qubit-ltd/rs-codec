@@ -12,6 +12,14 @@ mod encode_output_support;
 mod pair_encode_error;
 mod wake_driver;
 
+pub(super) fn transfer_error(error: std::io::Error) -> qubit_io::TransferError {
+    qubit_io::TransferError::from_io(error, qubit_io::TransferProgress::Exact(0))
+}
+
+pub(super) fn uncertain_transfer_error(error: std::io::Error) -> qubit_io::TransferError {
+    qubit_io::TransferError::from_io(error, qubit_io::TransferProgress::AtLeast(0))
+}
+
 pub(super) use async_sequence_model::InputAction;
 pub(super) use async_sequence_model::IoEvent;
 pub(super) use async_sequence_model::OutputAction;

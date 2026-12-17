@@ -12,7 +12,6 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::io::Error;
 use std::io::ErrorKind;
-use std::io::Result as IoResult;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
@@ -45,7 +44,8 @@ use super::internal::panic_codec_error;
 
 #[test]
 fn test_try_with_capacity_allocates_encode_buffer() {
-    let output = TranscodeEncodeOutput::try_with_capacity(Vec::<u8>::new(), 1).expect("encode buffer should allocate");
+    let output = TranscodeEncodeOutput::try_with_capacity(Vec::<u8>::new(), 1)
+        .expect("encode buffer should allocate");
 
     assert!(output.spare_capacity() >= 1);
     assert!(TranscodeEncodeOutput::try_with_capacity(Vec::<u8>::new(), usize::MAX).is_err());
@@ -81,12 +81,21 @@ fn test_transcode_step_returns_partial_progress() {
 
     assert_eq!(progress.read(), 1);
     assert_eq!(progress.written(), 2);
-    assert!(matches!(progress.status(), TranscodeStatus::NeedOutput { .. }));
+    assert!(matches!(
+        progress.status(),
+        TranscodeStatus::NeedOutput { .. }
+    ));
 
     let mut offset = progress.read();
     while offset < input.len() {
         let next = output
-            .transcode_step(&mut encoder, &mut map_error, &input, offset, input.len() - offset)
+            .transcode_step(
+                &mut encoder,
+                &mut map_error,
+                &input,
+                offset,
+                input.len() - offset,
+            )
             .expect("next step succeeds");
         offset += next.read();
         if let TranscodeStatus::NeedOutput { required, .. } = next.status() {
@@ -109,7 +118,13 @@ fn test_transcode_step_keeps_window_bounded() {
         let mut offset = 0;
         while offset < values.len() {
             let progress = output
-                .transcode_step(&mut encoder, &mut map_error, &values, offset, values.len() - offset)
+                .transcode_step(
+                    &mut encoder,
+                    &mut map_error,
+                    &values,
+                    offset,
+                    values.len() - offset,
+                )
                 .expect("step succeeds");
             offset += progress.read();
             if let TranscodeStatus::NeedOutput { required, .. } = progress.status() {
@@ -135,7 +150,12 @@ struct CountingSink {
 impl Output for CountingSink {
     type Item = u16;
 
-    unsafe fn write_unchecked(&mut self, input: &[u16], index: usize, count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u16],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         for value in &input[index..index + count] {
             self.sum += u64::from(*value);
         }
@@ -143,7 +163,7 @@ impl Output for CountingSink {
         Ok(count)
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         Ok(())
     }
 }
@@ -179,7 +199,11 @@ impl Transcoder for WindowEncoder {
             read += 1;
         }
         if index + read < input.len() {
-            Ok(TranscodeProgress::need_output(crate::nonzero(1), read, read))
+            Ok(TranscodeProgress::need_output(
+                crate::nonzero(1),
+                read,
+                read,
+            ))
         } else {
             Ok(TranscodeProgress::complete(read, read))
         }
@@ -217,7 +241,7 @@ fn test_transcode_step_validates_empty_range() {
             fail_write: true,
             ..UnitOutput::default()
         },
-        4,
+        8,
     );
     let mut encoder = CountedEncoder::default();
     let mut map_error = |_| Error::other("encode error");
@@ -231,7 +255,10 @@ fn test_transcode_step_validates_empty_range() {
         .expect("empty range is valid");
     assert_eq!(progress, TranscodeProgress::complete(0, 0));
     assert_eq!(encoder.calls, 0);
-    assert!(output.inner().units.is_empty(), "pending units are not delivered");
+    assert!(
+        output.inner().units.is_empty(),
+        "pending units are not delivered"
+    );
     let error = output
         .transcode_step(&mut encoder, &mut map_error, &input, 2, 0)
         .expect_err("out-of-range empty range fails");
@@ -265,9 +292,14 @@ fn test_transcode_step_returns_need_output_without_progress() {
     let progress = output
         .transcode_step(&mut encoder, &mut map_error, &input, 0, input.len())
         .expect("insufficient output is progress");
-    assert_eq!(progress, TranscodeProgress::need_output(crate::nonzero(2), 0, 0));
+    assert_eq!(
+        progress,
+        TranscodeProgress::need_output(crate::nonzero(2), 0, 0)
+    );
 
-    output.ensure_spare_capacity(2).expect("larger window can be requested");
+    output
+        .ensure_spare_capacity(2)
+        .expect("larger window can be requested");
     let progress = output
         .transcode_step(&mut encoder, &mut map_error, &input, 0, input.len())
         .expect("retry succeeds");
@@ -404,7 +436,9 @@ fn assert_boundary_error(error: &Error) {
     assert!(
         error
             .get_ref()
-            .and_then(|source| source.downcast_ref::<TranscodeEncodeError<BoundaryDomainError, u8>>())
+            .and_then(
+                |source| source.downcast_ref::<TranscodeEncodeError<BoundaryDomainError, u8>>()
+            )
             .and_then(TranscodeEncodeError::domain_ref)
             == Some(&BoundaryDomainError)
     );
@@ -517,7 +551,11 @@ impl Transcoder for CountedEncoder {
             read += 1;
         }
         if input_index + read < input.len() {
-            Ok(TranscodeProgress::need_output(crate::nonzero(1), read, read))
+            Ok(TranscodeProgress::need_output(
+                crate::nonzero(1),
+                read,
+                read,
+            ))
         } else {
             Ok(TranscodeProgress::complete(read, read))
         }
@@ -585,7 +623,11 @@ impl Codec for CompleteEncodeLifecycleCodec {
     const MAX_ENCODE_RESET_UNITS: usize = 1;
     const MAX_ENCODE_FINISH_UNITS: usize = 1;
 
-    unsafe fn encode_reset(&mut self, output: &mut [u16], output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_reset(
+        &mut self,
+        output: &mut [u16],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         assert_eq!(0, self.state, "encode reset must start each lifecycle");
         output[output_index] = 0xaaaa;
         self.state = 1;
@@ -612,7 +654,11 @@ impl Codec for CompleteEncodeLifecycleCodec {
         Ok(1)
     }
 
-    unsafe fn encode_finish(&mut self, output: &mut [u16], output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_finish(
+        &mut self,
+        output: &mut [u16],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         assert_eq!(2, self.state, "encode finish must run after encode");
         output[output_index] = 0xbbbb;
         self.state = 0;
@@ -666,12 +712,20 @@ impl Codec for ResetWidthCodec {
         Ok(2)
     }
 
-    unsafe fn encode_reset(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_reset(
+        &mut self,
+        _output: &mut [u16],
+        _output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         self.reset = true;
         Ok(0)
     }
 
-    unsafe fn encode_finish(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_finish(
+        &mut self,
+        _output: &mut [u16],
+        _output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         self.reset = false;
         Ok(0)
     }
@@ -712,7 +766,9 @@ impl Transcoder for PairEncoder {
     type Error = TranscodeEncodeError<PairEncodeError, u32>;
 
     fn max_transcode_output_len(&self, input_len: usize) -> Result<usize, CapacityError> {
-        input_len.checked_mul(2).ok_or(CapacityError::OutputLengthOverflow)
+        input_len
+            .checked_mul(2)
+            .ok_or(CapacityError::OutputLengthOverflow)
     }
 
     noop_reset!(u16);
@@ -737,7 +793,11 @@ impl Transcoder for PairEncoder {
                 return Err(domain(PairEncodeError::BadInputIndex));
             }
             if output_index + written + 2 > output.len() {
-                return Ok(TranscodeProgress::need_output(crate::nonzero(2), read, written));
+                return Ok(TranscodeProgress::need_output(
+                    crate::nonzero(2),
+                    read,
+                    written,
+                ));
             }
             let value = input[input_index + read];
             output[output_index + written] = (value >> 16) as u16;
@@ -1099,7 +1159,10 @@ impl Transcoder for FailingFinishEncoder {
         _output_index: usize,
     ) -> Result<usize, TranscodeEncodeError<PairEncodeError, u32>> {
         match self.failure {
-            FinishFailure::InvalidIndex => Err(domain(PairEncodeError::InvalidOutputIndex { index: 4, len: 1 })),
+            FinishFailure::InvalidIndex => Err(domain(PairEncodeError::InvalidOutputIndex {
+                index: 4,
+                len: 1,
+            })),
             FinishFailure::InsufficientOutput => Err(domain(PairEncodeError::InsufficientOutput {
                 output_index: 0,
                 required: 2,
@@ -1312,7 +1375,9 @@ impl Transcoder for PrefixBeforeReadEncoder {
     type Error = TranscodeEncodeError<PairEncodeError, u32>;
 
     fn max_transcode_output_len(&self, input_len: usize) -> Result<usize, CapacityError> {
-        input_len.checked_add(1).ok_or(CapacityError::OutputLengthOverflow)
+        input_len
+            .checked_add(1)
+            .ok_or(CapacityError::OutputLengthOverflow)
     }
 
     noop_reset!(u16);
@@ -1490,15 +1555,23 @@ impl FixedCapacityOutput {
 impl Output for FixedCapacityOutput {
     type Item = u16;
 
-    unsafe fn write_unchecked(&mut self, input: &[u16], index: usize, count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u16],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         if self.units.len() + count > self.capacity {
-            return Err(Error::new(ErrorKind::InvalidInput, "fixed output capacity exceeded"));
+            return Err(super::internal::transfer_error(Error::new(
+                ErrorKind::InvalidInput,
+                "fixed output capacity exceeded",
+            )));
         }
         self.units.extend_from_slice(&input[index..index + count]);
         Ok(count)
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         self.flushed = true;
         Ok(())
     }
@@ -1516,7 +1589,9 @@ fn test_buffered_encode_output_reset_buffers_prefix_without_flushing() {
 
     assert_eq!(1, encoder.reset_calls);
     assert!(output.inner().units.is_empty());
-    output.flush().expect("flush should deliver the reset prefix");
+    output
+        .flush()
+        .expect("flush should deliver the reset prefix");
     assert_eq!(&[0xaaaa], output.inner().units.as_slice());
 }
 
@@ -1548,13 +1623,15 @@ fn test_buffered_encode_output_exposes_raw_byte_write_and_seek_adapters() {
         1,
         Write::write(&mut output, &[5]).expect("std::io::Write should delegate to raw unit writes")
     );
-    Write::write_all(&mut output, &[6, 7]).expect("std::io::Write::write_all should delegate to raw units");
+    Write::write_all(&mut output, &[6, 7])
+        .expect("std::io::Write::write_all should delegate to raw units");
     Write::flush(&mut output).expect("std::io::Write::flush should drain");
     assert_eq!(&[1, 2, 3, 4, 5, 6, 7], output.inner().get_ref().as_slice(),);
 
     assert_eq!(
         1,
-        Seek::seek(&mut output, SeekFrom::Start(1)).expect("std::io::Seek should flush then delegate")
+        Seek::seek(&mut output, SeekFrom::Start(1))
+            .expect("std::io::Seek should flush then delegate")
     );
     Write::write_all(&mut output, &[8]).expect("write after seek should update the wrapped cursor");
     output.flush().expect("flush should drain after seek");
@@ -1579,8 +1656,8 @@ fn test_buffered_encode_output_returns_zero_for_zero_count() {
     let output = UnitOutput::default();
     let mut encoder = PairEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
-    let written =
-        encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 0).expect("zero-count write should be a no-op");
+    let written = encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 0)
+        .expect("zero-count write should be a no-op");
 
     assert_eq!(0, written);
     assert!(output.inner().units.is_empty());
@@ -1626,7 +1703,12 @@ fn test_buffered_encode_output_accepts_zero_output_encoder() {
     let mut output = TranscodeEncodeOutput::with_capacity(output, 0);
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
 
-    assert_eq!(1, output.transcode(&mut encoder, &mut mapper, &[7], 0, 1).unwrap());
+    assert_eq!(
+        1,
+        output
+            .transcode(&mut encoder, &mut mapper, &[7], 0, 1)
+            .unwrap()
+    );
     assert!(output.inner().units.is_empty());
 }
 
@@ -1642,7 +1724,10 @@ fn test_buffered_encode_output_transcode_rejects_invalid_input_range() {
         .expect_err("invalid input range should be rejected before encoding");
 
     assert_eq!(ErrorKind::InvalidInput, error.kind());
-    assert_eq!("encode input range exceeds source buffer", error.to_string(),);
+    assert_eq!(
+        "encode input range exceeds source buffer",
+        error.to_string(),
+    );
 }
 
 #[test]
@@ -1667,8 +1752,8 @@ fn test_buffered_encode_output_delivers_before_accepting_next_full_batch() {
     let mut output = TranscodeEncodeOutput::with_capacity(output, 2);
     let (buffer, _, _) = output.spare_raw_parts_mut();
     let capacity = buffer.len();
-    let written =
-        encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1).expect("first value should fill the unit buffer");
+    let written = encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1)
+        .expect("first value should fill the unit buffer");
     assert_eq!(1, written);
     assert!(output.inner().units.is_empty());
     let written = encode_with(&mut output, &mut encoder, &[0x0003_0004], 0, 1)
@@ -1676,7 +1761,8 @@ fn test_buffered_encode_output_delivers_before_accepting_next_full_batch() {
     assert_eq!(1, written);
     assert_eq!(&[1, 2], output.inner().units.as_slice());
     for value in 2..1000 {
-        encode_with(&mut output, &mut encoder, &[value], 0, 1).expect("each full batch should be accepted");
+        encode_with(&mut output, &mut encoder, &[value], 0, 1)
+            .expect("each full batch should be accepted");
         let (buffer, _, _) = output.spare_raw_parts_mut();
         assert_eq!(capacity, buffer.len());
     }
@@ -1712,7 +1798,10 @@ fn test_buffered_encode_output_reserves_the_complete_operation_bound() {
     let output = UnitOutput::default();
     let mut encoder = PairEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 1);
-    assert_eq!(1, encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1).unwrap());
+    assert_eq!(
+        1,
+        encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1).unwrap()
+    );
 }
 
 #[test]
@@ -1754,8 +1843,8 @@ fn test_buffered_encode_output_reports_transcoder_errors_as_io_errors() {
     let mut encoder = PairEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
     let input = [u32::MAX];
-    let error =
-        encode_with(&mut output, &mut encoder, &input, 0, 1).expect_err("encoder error should be mapped to I/O error");
+    let error = encode_with(&mut output, &mut encoder, &input, 0, 1)
+        .expect_err("encoder error should be mapped to I/O error");
 
     assert_eq!(ErrorKind::InvalidData, error.kind());
 }
@@ -1769,7 +1858,11 @@ fn test_buffered_encode_output_rejects_need_input_status() {
         .expect_err("encoder NeedInput status should be rejected");
 
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert!(error.to_string().contains("violated the TranscodeEncoder contract"));
+    assert!(
+        error
+            .to_string()
+            .contains("violated the TranscodeEncoder contract")
+    );
 }
 
 #[test]
@@ -1815,10 +1908,13 @@ fn test_buffered_encode_output_flush_does_not_finish_encoder() {
     let output = UnitOutput::default();
     let mut encoder = FinishEncoder::default();
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
-    let written = encode_with(&mut output, &mut encoder, &[0x1234], 0, 1).expect("encoding should accept the value");
+    let written = encode_with(&mut output, &mut encoder, &[0x1234], 0, 1)
+        .expect("encoding should accept the value");
     assert_eq!(1, written);
 
-    output.flush().expect("flush should only drain buffered units");
+    output
+        .flush()
+        .expect("flush should only drain buffered units");
     assert_eq!(&[0x1234], output.inner().units.as_slice());
 
     finish_with(&mut output, &mut encoder).expect("finish should write encoder trailer");
@@ -1837,7 +1933,9 @@ fn test_buffered_encode_output_finish_writes_and_flushes() {
     assert_eq!(&[0xeeee], output.inner().units.as_slice());
     assert!(output.inner().flushed);
     assert_eq!(Ok(1), encoder.max_finish_output_len());
-    output.flush().expect("explicit flush should be harmless after finish");
+    output
+        .flush()
+        .expect("explicit flush should be harmless after finish");
     assert_eq!(&[0xeeee], output.inner().units.as_slice());
 }
 
@@ -1874,11 +1972,16 @@ fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
     units[index] = 0x11;
     // SAFETY: The spare unit above was initialized.
     unsafe { output.advance(1) };
-    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+    assert_eq!(
+        ErrorKind::BrokenPipe,
+        output.flush().expect_err("sink fails").kind()
+    );
 
     let mut encoder = FinishEncoder::default();
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
-    let result = catch_unwind(AssertUnwindSafe(|| output.finish_to_buffer(&mut encoder, &mut mapper)));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        output.finish_to_buffer(&mut encoder, &mut mapper)
+    }));
     let error = result
         .expect("indeterminate finish must return an error, not panic")
         .expect_err("must reject indeterminate recovery");
@@ -1903,11 +2006,16 @@ fn test_finish_returns_error_for_indeterminate_output() {
     units[index] = 0x11;
     // SAFETY: The spare unit above was initialized.
     unsafe { output.advance(1) };
-    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+    assert_eq!(
+        ErrorKind::BrokenPipe,
+        output.flush().expect_err("sink fails").kind()
+    );
 
     let mut encoder = FinishEncoder::default();
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
-    let result = catch_unwind(AssertUnwindSafe(|| output.finish(&mut encoder, &mut mapper)));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        output.finish(&mut encoder, &mut mapper)
+    }));
     let error = result
         .expect("indeterminate finish must return an error, not panic")
         .expect_err("must reject indeterminate recovery");
@@ -1938,8 +2046,8 @@ fn test_buffered_encode_output_maps_finish_capacity_bound_error() {
     let mut encoder = CapacityBoundEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
 
-    let error =
-        finish_with(&mut output, &mut encoder).expect_err("finish bound overflow should be mapped to I/O error");
+    let error = finish_with(&mut output, &mut encoder)
+        .expect_err("finish bound overflow should be mapped to I/O error");
 
     assert_eq!(ErrorKind::InvalidData, error.kind());
     assert!(error.to_string().contains("output length overflow"));
@@ -1953,15 +2061,20 @@ fn test_buffered_encode_output_maps_finish_failure_variants() {
         ..FinishEncoder::default()
     };
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
-    let error = finish_with(&mut output, &mut encoder).expect_err("finish capacity failure should be mapped to I/O");
+    let error = finish_with(&mut output, &mut encoder)
+        .expect_err("finish capacity failure should be mapped to I/O");
     assert_eq!(ErrorKind::InvalidData, error.kind());
 
-    for failure in [FinishFailure::InvalidIndex, FinishFailure::InsufficientOutput] {
+    for failure in [
+        FinishFailure::InvalidIndex,
+        FinishFailure::InsufficientOutput,
+    ] {
         let output = UnitOutput::default();
         let mut encoder = FailingFinishEncoder { failure };
         let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
 
-        let error = finish_with(&mut output, &mut encoder).expect_err("finish failure should be mapped to I/O error");
+        let error = finish_with(&mut output, &mut encoder)
+            .expect_err("finish failure should be mapped to I/O error");
 
         assert_eq!(ErrorKind::InvalidData, error.kind());
     }
@@ -1973,7 +2086,8 @@ fn test_buffered_encode_output_finish_delegates_zero_width_finish() {
     let mut encoder = ZeroWidthFailingFinishEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 3);
 
-    let error = finish_with(&mut output, &mut encoder).expect_err("zero-width finish errors should not be skipped");
+    let error = finish_with(&mut output, &mut encoder)
+        .expect_err("zero-width finish errors should not be skipped");
     assert_eq!(ErrorKind::InvalidData, error.kind());
 }
 
@@ -2038,8 +2152,8 @@ fn test_buffered_encode_output_transcode_flushes_when_spare_is_empty() {
     let output = UnitOutput::default();
     let mut encoder = PairEncoder;
     let mut output = TranscodeEncodeOutput::with_capacity(output, 2);
-    let first =
-        encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1).expect("first value should fill the spare buffer");
+    let first = encode_with(&mut output, &mut encoder, &[0x0001_0002], 0, 1)
+        .expect("first value should fill the spare buffer");
     assert_eq!(1, first);
     assert_eq!(0, output.spare_capacity());
     let second = encode_with(&mut output, &mut encoder, &[0x0003_0004], 0, 1)
@@ -2057,7 +2171,11 @@ fn test_buffered_encode_output_rejects_satisfied_partial_need_output_progress() 
     let error = encode_with(&mut output, &mut encoder, &[0x1234], 0, 1)
         .expect_err("NeedOutput with already sufficient spare capacity is invalid progress");
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert!(error.to_string().contains("encoder output bound was insufficient"));
+    assert!(
+        error
+            .to_string()
+            .contains("encoder output bound was insufficient")
+    );
     assert!(output.inner().units.is_empty());
 }
 
@@ -2072,7 +2190,11 @@ fn test_buffered_encode_output_rejects_post_read_need_output_beyond_bound() {
         .transcode(&mut encoder, &mut mapper, &[0x1234], 0, 1)
         .expect_err("NeedOutput beyond the complete output bound must be rejected");
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert!(error.to_string().contains("encoder output bound was insufficient"));
+    assert!(
+        error
+            .to_string()
+            .contains("encoder output bound was insufficient")
+    );
 }
 
 #[test]
@@ -2186,11 +2308,19 @@ impl Codec for ScriptedEncodeCodec {
         Ok(2)
     }
 
-    unsafe fn encode_reset(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_reset(
+        &mut self,
+        _output: &mut [u16],
+        _output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         Ok(0)
     }
 
-    unsafe fn encode_finish(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_finish(
+        &mut self,
+        _output: &mut [u16],
+        _output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         if self.mode == ScriptedEncodeMode::FinishError {
             return Err(PairEncodeError::BadInputIndex);
         }
@@ -2204,11 +2334,16 @@ struct ZeroWriteOutput;
 impl Output for ZeroWriteOutput {
     type Item = u8;
 
-    unsafe fn write_unchecked(&mut self, _input: &[u8], _index: usize, _count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        _input: &[u8],
+        _index: usize,
+        _count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         Ok(0)
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         Ok(())
     }
 }
@@ -2311,7 +2446,10 @@ fn test_buffered_encode_output_write_encoded_maps_domain_error() {
         .expect_err("domain encode failure should be mapped");
 
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert_eq!("codec main error at input index 0: bad output index", error.to_string());
+    assert_eq!(
+        "codec main error at input index 0: bad output index",
+        error.to_string()
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2364,7 +2502,11 @@ impl Codec for FailingLifecycleCodec {
         Ok((input[input_index], crate::nonzero(1)))
     }
 
-    unsafe fn encode_reset(&mut self, output: &mut [u16], output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_reset(
+        &mut self,
+        output: &mut [u16],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         self.reset_calls += 1;
         if self.phase == Some(LifecycleErrorPhase::Reset) {
             return Err(MarkerError(7));
@@ -2388,7 +2530,11 @@ impl Codec for FailingLifecycleCodec {
         Ok(1)
     }
 
-    unsafe fn encode_finish(&mut self, output: &mut [u16], output_index: usize) -> Result<usize, Self::EncodeError> {
+    unsafe fn encode_finish(
+        &mut self,
+        output: &mut [u16],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
         self.finish_calls += 1;
         if self.phase == Some(LifecycleErrorPhase::Finish) {
             output[output_index] = 0xa003;
@@ -2431,7 +2577,10 @@ fn test_write_encoded_error_preserves_phase_and_mapped_source() {
         );
         match (phase, context) {
             (LifecycleErrorPhase::Reset, TranscodeDomainError::Reset { .. }) => {
-                assert_eq!((1, 0, 0), (codec.reset_calls, codec.main_calls, codec.finish_calls));
+                assert_eq!(
+                    (1, 0, 0),
+                    (codec.reset_calls, codec.main_calls, codec.finish_calls)
+                );
             }
             (
                 LifecycleErrorPhase::Main,
@@ -2443,10 +2592,16 @@ fn test_write_encoded_error_preserves_phase_and_mapped_source() {
             ) => {
                 assert_eq!(0, *input_index);
                 assert_eq!(None, *input_consumed);
-                assert_eq!((1, 1, 0), (codec.reset_calls, codec.main_calls, codec.finish_calls));
+                assert_eq!(
+                    (1, 1, 0),
+                    (codec.reset_calls, codec.main_calls, codec.finish_calls)
+                );
             }
             (LifecycleErrorPhase::Finish, TranscodeDomainError::Finish { .. }) => {
-                assert_eq!((1, 1, 1), (codec.reset_calls, codec.main_calls, codec.finish_calls));
+                assert_eq!(
+                    (1, 1, 1),
+                    (codec.reset_calls, codec.main_calls, codec.finish_calls)
+                );
             }
             _ => panic!("reported lifecycle phase must match the failing hook"),
         }
@@ -2484,10 +2639,14 @@ fn test_write_encoded_failure_does_not_commit_current_spare() {
             .expect("old value buffers successfully");
         let mut failing_codec = FailingLifecycleCodec::new(Some(phase));
         let error = output
-            .write_encoded_with(&mut failing_codec, &0x5678, |_| Error::other("codec failure"))
+            .write_encoded_with(&mut failing_codec, &0x5678, |_| {
+                Error::other("codec failure")
+            })
             .expect_err("current value must fail");
         assert_eq!(ErrorKind::Other, error.kind());
-        output.flush().expect("only prior pending output should flush");
+        output
+            .flush()
+            .expect("only prior pending output should flush");
         assert_eq!(expected_old, output.inner().units.as_slice());
     }
 }
@@ -2501,12 +2660,16 @@ fn test_write_encoded_failure_keeps_previously_delivered_prefix() {
         .expect("old value buffers successfully");
     let mut failing_codec = FailingLifecycleCodec::new(Some(LifecycleErrorPhase::Finish));
     let error = output
-        .write_encoded_with(&mut failing_codec, &0x5678, |_| Error::other("codec failure"))
+        .write_encoded_with(&mut failing_codec, &0x5678, |_| {
+            Error::other("codec failure")
+        })
         .expect_err("finish must fail after old prefix delivery");
     assert_eq!(ErrorKind::Other, error.kind());
     assert_eq!(&[0xa001, 0x1234, 0xa004], output.inner().units.as_slice());
     assert_eq!(4, output.spare_capacity());
-    output.flush().expect("no uncommitted current output remains");
+    output
+        .flush()
+        .expect("no uncommitted current output remains");
     assert_eq!(&[0xa001, 0x1234, 0xa004], output.inner().units.as_slice());
 }
 
@@ -2527,7 +2690,8 @@ fn test_buffered_encode_output_write_encoded_reports_unencodable() {
 fn test_buffered_encode_output_write_all_reports_write_zero() {
     let mut output = TranscodeEncodeOutput::with_capacity(ZeroWriteOutput, 0);
 
-    let error = Write::write_all(&mut output, &[1, 2, 3]).expect_err("zero-length writes should surface WriteZero");
+    let error = Write::write_all(&mut output, &[1, 2, 3])
+        .expect_err("zero-length writes should surface WriteZero");
 
     assert_eq!(ErrorKind::WriteZero, error.kind());
 }
@@ -2552,19 +2716,33 @@ impl ScriptedByteOutput {
 impl Output for ScriptedByteOutput {
     type Item = u8;
 
-    unsafe fn write_unchecked(&mut self, input: &[u8], index: usize, count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         self.calls += 1;
         let result = self.steps.pop_front().unwrap_or(Ok(count));
         let written = match result {
             Ok(written) => written,
-            Err(kind) => return Err(Error::new(kind, "scripted byte output error")),
+            Err(kind) => {
+                let error = Error::new(kind, "scripted byte output error");
+                let progress = if kind == ErrorKind::Interrupted {
+                    qubit_io::TransferProgress::Exact(0)
+                } else {
+                    qubit_io::TransferProgress::AtLeast(0)
+                };
+                return Err(qubit_io::TransferError::from_io(error, progress));
+            }
         };
         assert!(written <= count);
-        self.received.extend_from_slice(&input[index..index + written]);
+        self.received
+            .extend_from_slice(&input[index..index + written]);
         Ok(written)
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         Ok(())
     }
 }
@@ -2585,7 +2763,8 @@ fn test_buffered_encode_output_write_all_retries_interrupted_after_short_write()
     let inner = ScriptedByteOutput::new([Ok(1), Err(ErrorKind::Interrupted), Ok(2)]);
     let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
 
-    Write::write_all(&mut output, b"abc").expect("short write followed by interruption should complete");
+    Write::write_all(&mut output, b"abc")
+        .expect("short write followed by interruption should complete");
 
     assert_eq!(b"abc", output.inner().received.as_slice());
     assert_eq!(3, output.inner().calls);
@@ -2596,10 +2775,79 @@ fn test_buffered_encode_output_write_all_preserves_prefix_on_error_after_short_w
     let inner = ScriptedByteOutput::new([Ok(1), Err(ErrorKind::Other)]);
     let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
 
-    let error = Write::write_all(&mut output, b"abc").expect_err("non-interrupted error should be returned");
+    let error = Write::write_all(&mut output, b"abc")
+        .expect_err("non-interrupted error should be returned");
 
     assert_eq!(ErrorKind::Other, error.kind());
     assert_eq!(b"a", output.inner().received.as_slice());
+    assert_eq!(2, output.inner().calls);
+}
+
+#[derive(Debug, Default)]
+struct ExactPartialErrorOutput {
+    bytes: Vec<u8>,
+    fail_once: bool,
+    calls: usize,
+}
+
+impl Output for ExactPartialErrorOutput {
+    type Item = u8;
+
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.calls += 1;
+        if self.fail_once {
+            self.fail_once = false;
+            let delivered = count.min(2);
+            self.bytes
+                .extend_from_slice(&input[index..index + delivered]);
+            return Err(qubit_io::TransferError::from_io(
+                Error::other("partial sink failure"),
+                qubit_io::TransferProgress::Exact(delivered),
+            ));
+        }
+        self.bytes.extend_from_slice(&input[index..index + count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn test_raw_write_error_preserves_structured_source_and_exact_partial_suffix() {
+    let mut output = TranscodeEncodeOutput::with_capacity(
+        ExactPartialErrorOutput {
+            fail_once: true,
+            ..ExactPartialErrorOutput::default()
+        },
+        8,
+    );
+    Write::write(&mut output, b"abcd").expect("raw bytes should be buffered");
+
+    let error = output
+        .flush()
+        .expect_err("the first sink call reports a partial failure");
+    assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("std::io::Error should retain TransferError as its source");
+    assert_eq!(qubit_io::TransferProgress::Exact(2), transfer.progress());
+    assert_eq!(
+        Some(ErrorKind::Other),
+        transfer.raw_io_error().map(Error::kind)
+    );
+    assert_eq!(b"ab", output.inner().bytes.as_slice());
+    output
+        .flush()
+        .expect("only the confirmed undelivered suffix should be retried");
+    assert_eq!(b"abcd", output.inner().bytes.as_slice());
     assert_eq!(2, output.inner().calls);
 }
 
@@ -2654,12 +2902,23 @@ struct BrokenPipeByteOutput;
 impl Output for BrokenPipeByteOutput {
     type Item = u8;
 
-    unsafe fn write_unchecked(&mut self, _input: &[u8], _index: usize, _count: usize) -> IoResult<usize> {
-        Err(Error::new(ErrorKind::BrokenPipe, "byte output failure"))
+    unsafe fn write_unchecked(
+        &mut self,
+        _input: &[u8],
+        _index: usize,
+        _count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        Err(super::internal::transfer_error(Error::new(
+            ErrorKind::BrokenPipe,
+            "byte output failure",
+        )))
     }
 
-    fn flush(&mut self) -> IoResult<()> {
-        Err(Error::new(ErrorKind::BrokenPipe, "byte output flush failure"))
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        Err(super::internal::transfer_error(Error::new(
+            ErrorKind::BrokenPipe,
+            "byte output flush failure",
+        )))
     }
 }
 
@@ -2756,7 +3015,10 @@ fn test_buffered_encode_output_write_encoded_maps_domain_error_via_scratch() {
         .expect_err("scratch encode should map domain failures");
 
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert_eq!("codec main error at input index 0: bad output index", error.to_string());
+    assert_eq!(
+        "codec main error at input index 0: bad output index",
+        error.to_string()
+    );
 }
 
 #[test]
@@ -2776,7 +3038,8 @@ fn test_buffered_encode_output_write_encoded_maps_finish_error_via_scratch() {
 fn test_buffered_encode_output_write_all_propagates_write_errors() {
     let mut output = TranscodeEncodeOutput::with_capacity(BrokenPipeByteOutput, 1);
 
-    let error = Write::write_all(&mut output, &[1, 2]).expect_err("write_all should propagate output write errors");
+    let error = Write::write_all(&mut output, &[1, 2])
+        .expect_err("write_all should propagate output write errors");
 
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
 }
@@ -2819,13 +3082,19 @@ struct PanicOutput {
 impl Output for PanicOutput {
     type Item = u8;
 
-    unsafe fn write_unchecked(&mut self, input: &[u8], index: usize, count: usize) -> IoResult<usize> {
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
         let committed = count.min(1);
-        self.bytes.extend_from_slice(&input[index..index + committed]);
+        self.bytes
+            .extend_from_slice(&input[index..index + committed]);
         panic!("scripted output panic after committing a prefix");
     }
 
-    fn flush(&mut self) -> IoResult<()> {
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
         Ok(())
     }
 }
