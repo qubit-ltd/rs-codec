@@ -105,8 +105,20 @@ where
 {
     /// Owns the unit source and retains unread units across decode operations.
     input: BufferedInput<I>,
-    /// Tracks an EOF call that stopped for output capacity and must be resumed.
-    eof_retry_pending: bool,
+    /// Tracks EOF progress for the current buffered input window.
+    eof_phase: EofPhase,
+}
+
+/// Tracks whether the current buffered input window still needs EOF work.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum EofPhase {
+    /// Ordinary decoding may proceed.
+    #[default]
+    Open,
+    /// EOF stopped at an output-capacity boundary and must be retried.
+    RetryPending,
+    /// EOF completed for this input window.
+    Complete,
 }
 
 impl<I> TranscodeDecodeInput<I>
@@ -133,7 +145,7 @@ where
     pub fn new(inner: I) -> Self {
         Self {
             input: BufferedInput::new(inner),
-            eof_retry_pending: false,
+            eof_phase: EofPhase::Open,
         }
     }
 
@@ -157,7 +169,7 @@ where
     pub fn with_capacity(inner: I, capacity: usize) -> Self {
         Self {
             input: BufferedInput::with_capacity(inner, capacity),
-            eof_retry_pending: false,
+            eof_phase: EofPhase::Open,
         }
     }
 
@@ -184,7 +196,7 @@ where
     pub fn try_with_capacity(inner: I, capacity: usize) -> StdResult<Self, TryReserveError> {
         Ok(Self {
             input: BufferedInput::try_with_capacity(inner, capacity)?,
-            eof_retry_pending: false,
+            eof_phase: EofPhase::Open,
         })
     }
 
@@ -262,7 +274,7 @@ where
         let previous_unread = self.input.unread_len();
         let result = self.input.fill_until(count).map_err(transfer_error_to_io);
         if self.input.unread_len() > previous_unread {
-            self.eof_retry_pending = false;
+            self.eof_phase = EofPhase::Open;
         }
         result
     }
@@ -341,7 +353,7 @@ where
             .and_then(|progress| {
                 validate_decode_progress(progress, 0, available_input, output_index, count)
             })?;
-        self.eof_retry_pending = false;
+        self.eof_phase = EofPhase::Open;
         self.consume(progress.read());
         Ok(Some(progress))
     }
@@ -401,6 +413,9 @@ where
         if count == 0 {
             return Ok(TranscodeProgress::complete(0, 0));
         }
+        if self.eof_phase == EofPhase::Complete {
+            return Ok(TranscodeProgress::complete(0, 0));
+        }
         let available_input = self.unread_len();
         let result = decoder
             .transcode_eof(self.unread(), 0, &mut output[..output_end], output_index)
@@ -411,12 +426,15 @@ where
         let progress = match result {
             Ok(progress) => progress,
             Err(error) => {
-                self.eof_retry_pending = false;
+                self.eof_phase = EofPhase::Open;
                 return Err(error);
             }
         };
         self.consume(progress.read());
-        self.eof_retry_pending = matches!(progress.status(), TranscodeStatus::NeedOutput { .. });
+        self.eof_phase = match progress.status() {
+            TranscodeStatus::NeedOutput { .. } => EofPhase::RetryPending,
+            TranscodeStatus::Complete | TranscodeStatus::NeedInput { .. } => EofPhase::Complete,
+        };
         Ok(progress)
     }
 
@@ -443,7 +461,7 @@ where
             self.input.consume(count);
         }
         if count > 0 {
-            self.eof_retry_pending = false;
+            self.eof_phase = EofPhase::Open;
         }
     }
 
@@ -457,7 +475,7 @@ where
     /// state.
     #[inline]
     pub fn clear_eof_retry(&mut self) {
-        self.eof_retry_pending = false;
+        self.eof_phase = EofPhase::Open;
     }
 
     /// Copies unread units into an indexed output range without consuming them.
@@ -533,10 +551,13 @@ where
         if count == 0 {
             return Ok(0);
         }
-        self.eof_retry_pending = false;
         // SAFETY: The caller guarantees the destination range is valid.
-        unsafe { self.input.read_unchecked(output, output_index, count) }
-            .map_err(transfer_error_to_io)
+        let read = unsafe { self.input.read_unchecked(output, output_index, count) }
+            .map_err(transfer_error_to_io)?;
+        if read > 0 {
+            self.eof_phase = EofPhase::Open;
+        }
+        Ok(read)
     }
 
     /// Decodes one codec value from the buffered unit input.
@@ -892,7 +913,10 @@ where
         if count == 0 {
             return Ok(0);
         }
-        if self.eof_retry_pending {
+        if self.eof_phase == EofPhase::Complete {
+            return Ok(0);
+        }
+        if self.eof_phase == EofPhase::RetryPending {
             return self
                 .transcode_eof_step(decoder, map_error, output, output_index, count)
                 .map(|progress| progress.written());
@@ -1047,7 +1071,7 @@ where
     /// Returns seek errors from the wrapped input.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
-        self.eof_retry_pending = false;
+        self.eof_phase = EofPhase::Open;
         self.input.seek_to(position).map_err(seek_error_to_io)
     }
 }
@@ -1116,7 +1140,7 @@ where
                 "decode finish output is shorter than the codec finish bound",
             ));
         }
-        self.eof_retry_pending = false;
+        self.eof_phase = EofPhase::Open;
         let mut map_domain_error = |error: TranscodeDomainError<C::DecodeError>| {
             let contextual = error.map_source(&mut map_error);
             Error::new(contextual.source().kind(), contextual)
@@ -1167,7 +1191,7 @@ where
     fn fill_more(&mut self) -> Result<bool> {
         let result = self.input.fill_more().map_err(transfer_error_to_io);
         if matches!(result, Ok(true)) {
-            self.eof_retry_pending = false;
+            self.eof_phase = EofPhase::Open;
         }
         result
     }
@@ -1245,7 +1269,7 @@ where
         formatter
             .debug_struct("TranscodeDecodeInput")
             .field("input", &self.input)
-            .field("eof_retry_pending", &self.eof_retry_pending)
+            .field("eof_phase", &self.eof_phase)
             .finish()
     }
 }
