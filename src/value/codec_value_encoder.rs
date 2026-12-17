@@ -184,17 +184,17 @@ where
             .checked_add(units)
             .ok_or(CapacityError::OutputLengthOverflow)?;
         try_reserve_vec(output, units).map_err(|_| TranscodeFailure::allocation_failed())?;
-        output.resize_with(target_len, C::Unit::default);
         let mut guard = VecTruncateGuard {
             output,
             original_len,
             active: true,
         };
+        guard.output.resize_with(target_len, C::Unit::default);
 
         match encode_complete_value_into_reserved(&mut self.codec, input, guard.output, original_len, units) {
             Ok(written) => {
-                guard.active = false;
                 guard.output.truncate(original_len + written);
+                guard.active = false;
                 Ok(written)
             }
             Err(error) => Err(error),

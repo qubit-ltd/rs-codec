@@ -9,6 +9,9 @@
 
 use core::convert::Infallible;
 use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::Ordering;
 
 use qubit_codec::Codec;
 use qubit_codec::CodecValueEncoder;
@@ -17,6 +20,55 @@ use qubit_codec::TranscodeDomainError;
 use qubit_codec::TranscodeEncodeError;
 use qubit_codec::TranscodeFailure;
 use qubit_codec::ValueEncoder;
+
+static PANIC_ON_SECOND_UNIT_DEFAULT: AtomicBool = AtomicBool::new(false);
+static UNIT_DEFAULT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PanicDefaultUnit(u8);
+
+impl Default for PanicDefaultUnit {
+    fn default() -> Self {
+        let call = UNIT_DEFAULT_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+        if PANIC_ON_SECOND_UNIT_DEFAULT.load(Ordering::SeqCst) && call == 2 {
+            panic!("injected second unit default panic");
+        }
+        Self(0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct PanicDefaultUnitCodec;
+
+impl Codec for PanicDefaultUnitCodec {
+    type Value = u8;
+    type Unit = PanicDefaultUnit;
+    type DecodeError = Infallible;
+    type EncodeError = Infallible;
+
+    const MIN_UNITS_PER_VALUE: usize = 1;
+    const MAX_ENCODE_UNITS_PER_VALUE: usize = 2;
+    const MAX_DECODE_UNITS_PER_VALUE: usize = 2;
+
+    unsafe fn decode(
+        &mut self,
+        input: &[Self::Unit],
+        input_index: usize,
+    ) -> Result<(u8, NonZeroUsize), DecodeFailure<Self::DecodeError>> {
+        Ok((input[input_index].0, NonZeroUsize::MIN))
+    }
+
+    unsafe fn encode(
+        &mut self,
+        value: &u8,
+        output: &mut [Self::Unit],
+        output_index: usize,
+    ) -> Result<usize, Self::EncodeError> {
+        output[output_index] = PanicDefaultUnit(*value);
+        output[output_index + 1] = PanicDefaultUnit(value.wrapping_add(1));
+        Ok(2)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PanickingEncodeCodec;
@@ -791,6 +843,37 @@ fn test_codec_value_encoder_encode_into_appends_to_existing_vec() {
 
     assert_eq!(2, written);
     assert_eq!(vec![0xaa, 7, 8], output);
+}
+
+#[test]
+fn test_codec_value_encoder_encode_into_truncates_after_unit_default_panic() {
+    UNIT_DEFAULT_CALLS.store(0, Ordering::SeqCst);
+    PANIC_ON_SECOND_UNIT_DEFAULT.store(true, Ordering::SeqCst);
+    let mut encoder = CodecValueEncoder::new(PanicDefaultUnitCodec);
+    let mut output = vec![PanicDefaultUnit(0xaa), PanicDefaultUnit(0xbb)];
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = encoder.encode_into(&7, &mut output);
+    }));
+
+    assert!(panic.is_err());
+    assert_eq!(vec![PanicDefaultUnit(0xaa), PanicDefaultUnit(0xbb)], output);
+
+    PANIC_ON_SECOND_UNIT_DEFAULT.store(false, Ordering::SeqCst);
+    let written = encoder
+        .encode_into(&7, &mut output)
+        .expect("encoding should succeed after disabling the injected panic");
+
+    assert_eq!(2, written);
+    assert_eq!(
+        vec![
+            PanicDefaultUnit(0xaa),
+            PanicDefaultUnit(0xbb),
+            PanicDefaultUnit(7),
+            PanicDefaultUnit(8),
+        ],
+        output
+    );
 }
 
 #[test]
