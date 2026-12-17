@@ -1977,6 +1977,7 @@ struct ScriptedReadInput {
 enum ScriptedReadEvent {
     Bytes(Vec<u8>),
     Failure(ErrorKind, qubit_io::TransferProgress),
+    WrappedFailure,
     Eof,
 }
 
@@ -2010,6 +2011,13 @@ impl Input for ScriptedReadInput {
                     progress,
                 ))
             }
+            ScriptedReadEvent::WrappedFailure => Err(qubit_io::TransferError::drain(
+                qubit_io::TransferError::from_io(
+                    Error::new(ErrorKind::Interrupted, "wrapped scripted read failure"),
+                    qubit_io::TransferProgress::Exact(0),
+                ),
+                qubit_io::TransferProgress::Exact(0),
+            )),
             ScriptedReadEvent::Eof => Ok(0),
         }
     }
@@ -2153,6 +2161,35 @@ fn test_std_read_retries_direct_zero_progress_interruption() {
     );
     assert_eq!([9], target);
     assert_eq!(2, input.into_parts().0.calls);
+}
+
+#[test]
+fn test_std_read_maps_wrapped_zero_progress_interruption_to_other() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::WrappedFailure]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 1];
+
+    let error = Read::read(&mut input, &mut target).expect_err("wrapped interruption must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5], target);
+    let cause = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("outer error should retain the structured transfer failure");
+    assert!(matches!(
+        cause,
+        qubit_io::TransferError::Drain {
+            cause,
+            progress: qubit_io::TransferProgress::Exact(0),
+        } if matches!(cause.as_ref(), qubit_io::TransferError::Io {
+            progress: qubit_io::TransferProgress::Exact(0),
+            ..
+        })
+    ));
+    assert_eq!(1, input.into_parts().0.calls);
 }
 
 #[test]

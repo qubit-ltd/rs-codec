@@ -1250,13 +1250,7 @@ where
             self.update_eof_phase(unread_before, false, &refill);
             let has_input = match refill {
                 Ok(has_input) => has_input,
-                Err(error) => {
-                    return Err(if super::internal::is_retryable_interrupted(&error) {
-                        transfer_error_to_io(error)
-                    } else {
-                        standard_transfer_error_to_io(error)
-                    });
-                }
+                Err(error) => return Err(standard_transfer_error_to_io(error)),
             };
             if !has_input {
                 return Ok(0);
