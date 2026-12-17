@@ -2559,6 +2559,23 @@ fn test_buffered_encode_output_write_all_reports_write_zero() {
 }
 
 #[test]
+fn test_write_all_preserves_aggregate_progress_before_write_zero() {
+    let inner = ScriptedByteOutput::new([Ok(1), Ok(0)]);
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
+
+    let error = Write::write_all(&mut output, b"abc").expect_err("zero progress after a short write must fail");
+
+    assert_eq!(ErrorKind::WriteZero, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured WriteZero should remain available");
+    assert_eq!(qubit_io::TransferProgress::Exact(1), transfer.progress());
+    assert_eq!(b"a", output.inner().received.as_slice());
+    assert_eq!(2, output.inner().calls);
+}
+
+#[test]
 fn test_raw_write_returns_available_prefix_and_empty_write_is_noop() {
     let mut output = TranscodeEncodeOutput::with_capacity(Cursor::new(Vec::new()), 1);
     assert_eq!(1, Write::write(&mut output, &[1, 2, 3]).unwrap());
@@ -2645,6 +2662,7 @@ fn test_buffered_encode_output_write_all_retries_interrupted_after_short_write()
 struct InterruptedProgressByteOutput {
     progress: qubit_io::TransferProgress,
     recovery_required: bool,
+    bytes: Vec<u8>,
     calls: usize,
 }
 
@@ -2683,12 +2701,72 @@ fn test_write_all_does_not_retry_interrupted_errors_with_progress_or_recovery() 
         let inner = InterruptedProgressByteOutput {
             progress,
             recovery_required,
+            bytes: Vec::new(),
             calls: 0,
         };
         let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
-        let _ = Write::write_all(&mut output, b"x").expect_err("dangerous interruption must be returned");
+        let error = Write::write_all(&mut output, b"x").expect_err("dangerous interruption must be returned");
+        assert_eq!(ErrorKind::Other, error.kind());
+        let transfer = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+            .expect("structured interrupted failure must remain available");
+        assert_eq!(ErrorKind::Interrupted, transfer.kind());
+        let original = transfer.recovery_cause().unwrap_or(transfer);
+        assert_eq!(progress, original.progress());
+        assert_eq!(recovery_required, transfer.recovery_cause().is_some());
         assert_eq!(1, output.inner().calls, "unsafe interruption must not be replayed");
+        if !recovery_required {
+            let next_error = Write::write(&mut output, b"y")
+                .expect_err("indeterminate output must require recovery on the next write");
+            assert_eq!(ErrorKind::Other, next_error.kind());
+            let next_transfer = next_error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+                .expect("structured recovery requirement should remain available");
+            assert_eq!(ErrorKind::Interrupted, next_transfer.kind());
+            let cause = next_transfer
+                .recovery_cause()
+                .expect("the original interrupted failure should explain recovery");
+            assert_eq!(ErrorKind::Interrupted, cause.kind());
+            assert_eq!(progress, cause.progress());
+            assert_eq!(1, output.inner().calls, "recovery check must not reach the sink");
+        }
+        assert!(output.inner().bytes.is_empty());
     }
+}
+
+#[test]
+fn test_write_all_old_pending_interruption_is_drain_with_zero_current_progress() {
+    let inner = InterruptedProgressByteOutput {
+        progress: qubit_io::TransferProgress::AtLeast(0),
+        recovery_required: false,
+        bytes: Vec::new(),
+        calls: 0,
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
+    assert_eq!(1, Write::write(&mut output, b"o").unwrap());
+
+    let error = Write::write_all(&mut output, b"n").expect_err("old pending delivery must fail first");
+
+    assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured old-delivery failure should remain available");
+    assert!(matches!(transfer, qubit_io::TransferError::Drain { .. }));
+    assert_eq!(qubit_io::TransferProgress::Exact(0), transfer.progress());
+    assert_eq!(Some(ErrorKind::Interrupted), transfer.raw_io_error().map(Error::kind));
+    let qubit_io::TransferError::Drain { cause, .. } = transfer else {
+        unreachable!("the outer error was checked as a drain");
+    };
+    assert_eq!(qubit_io::TransferProgress::AtLeast(0), cause.progress());
+    assert!(output.inner().bytes.is_empty());
+    assert_eq!(
+        1,
+        output.inner().calls,
+        "only the old pending delivery reached the sink"
+    );
 }
 
 #[test]
@@ -2699,6 +2777,11 @@ fn test_buffered_encode_output_write_all_preserves_prefix_on_error_after_short_w
     let error = Write::write_all(&mut output, b"abc").expect_err("non-interrupted error should be returned");
 
     assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured aggregate progress should remain available");
+    assert_eq!(qubit_io::TransferProgress::AtLeast(1), transfer.progress());
     assert_eq!(b"a", output.inner().received.as_slice());
     assert_eq!(2, output.inner().calls);
 }
@@ -2717,6 +2800,7 @@ fn test_raw_write_does_not_accept_input_until_older_pending_is_recovered() {
     assert_eq!(3, Write::write(&mut output, b"old").unwrap());
 
     let error = Write::write(&mut output, b"new").expect_err("old pending delivery fails first");
+    assert_eq!(ErrorKind::Other, error.kind());
     let transfer = error
         .get_ref()
         .unwrap()
@@ -2724,10 +2808,35 @@ fn test_raw_write_does_not_accept_input_until_older_pending_is_recovered() {
         .unwrap();
     assert_eq!(qubit_io::TransferProgress::Exact(2), transfer.progress());
     assert_eq!(b"ol", output.inner().bytes.as_slice());
+    assert_eq!(1, output.inner().calls);
 
     Write::write_all(&mut output, b"new").expect("retry reconciles old suffix before accepting current input");
     output.flush().unwrap();
     assert_eq!(b"oldnew", output.inner().bytes.as_slice());
+}
+
+#[test]
+fn test_trait_flush_does_not_expose_interrupted_for_partial_pending_delivery() {
+    let inner = ExactPartialErrorOutput {
+        fail_once: true,
+        fail_kind: Some(ErrorKind::Interrupted),
+        fail_progress: Some(qubit_io::TransferProgress::AtLeast(0)),
+        ..ExactPartialErrorOutput::default()
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 4);
+    assert_eq!(4, Write::write(&mut output, b"data").unwrap());
+
+    let error = Write::flush(&mut output).expect_err("partial interrupted drain must not be retryable");
+
+    assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured drain error should remain available");
+    assert_eq!(ErrorKind::Interrupted, transfer.kind());
+    assert_eq!(qubit_io::TransferProgress::AtLeast(0), transfer.progress());
+    assert_eq!(1, output.inner().calls);
+    assert_eq!(b"da", output.inner().bytes.as_slice());
 }
 
 #[test]
