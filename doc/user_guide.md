@@ -414,8 +414,16 @@ Enable feature `io` only when using the `qubit-io` bridges:
 
 ```toml
 [dependencies]
-qubit-io = "^0.20"
 qubit-codec = { version = "^0.18", features = ["io"] }
+```
+
+The `io` feature provides the bridge without requiring a separate direct
+`qubit-io` dependency. If your code calls `qubit-io` APIs directly, add the
+sibling path dependency used for development:
+
+```toml
+[dependencies]
+qubit-io = { version = "^0.21", path = "../rs-io" }
 ```
 
 `TranscodeDecodeInput` and `TranscodeEncodeOutput` integrate buffered `qubit-io` traits. At confirmed EOF, `decode_eof` is tried when the retained tail reaches the codec minimum; the incomplete hook runs only if it still reports incomplete. A shorter tail may reach the hook with no codec source. The synchronous `transcode` method dispatches `transcode_eof` when driven through EOF with output capacity remaining; if no unread tail remains, it passes empty input so a decoder can act on retained state. `transcode_eof_step` also dispatches an empty input when called explicitly with output capacity. `rs-codec-misc`'s percent codec uses this boundary to interpret a trailing `%` or `%A` as a malformed escape; the adapter decides when input is final, while the format codec owns that interpretation.

@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 from dataclasses import dataclass
 from typing import Any
 
@@ -190,27 +189,9 @@ def validate_manifest(manifest: dict[str, Any], documents: dict[str, str]) -> di
     return cases
 
 
-def qubit_io_version(manifest_path: pathlib.Path = ROOT / "Cargo.toml") -> str:
-    """Read the qubit-io dependency constraint from this repository's manifest."""
-    try:
-        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as error:
-        raise CheckError(f"cannot read Cargo manifest {manifest_path}: {error}") from error
-    dependencies = manifest.get("dependencies")
-    if not isinstance(dependencies, dict) or "qubit-io" not in dependencies:
-        raise CheckError(f"Cargo manifest {manifest_path}: missing [dependencies].qubit-io")
-    dependency = dependencies["qubit-io"]
-    version = dependency if isinstance(dependency, str) else dependency.get("version") if isinstance(dependency, dict) else None
-    if not isinstance(version, str) or not version.strip():
-        raise CheckError(f"Cargo manifest {manifest_path}: [dependencies].qubit-io version must be a non-empty string")
-    return version
-
-
-def doc_example_dependencies(features: list[str], code: str, manifest_path: pathlib.Path = ROOT / "Cargo.toml") -> list[str]:
+def doc_example_dependencies(features: list[str], code: str) -> list[str]:
     feature_list = ", ".join(json.dumps(x) for x in features)
     dependencies = [f"qubit-codec = {{ path = {json.dumps(str(ROOT))}, features = [{feature_list}] }}"]
-    if "io" in features:
-        dependencies.append(f"qubit-io = {json.dumps(qubit_io_version(manifest_path))}")
     if "json" in features and "serde_json" in code:
         dependencies.append('serde_json = "^1.0"')
     return dependencies

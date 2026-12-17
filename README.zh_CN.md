@@ -34,8 +34,15 @@ qubit-codec = "^0.18"
 
 ```toml
 [dependencies]
-qubit-io = "^0.20"
 qubit-codec = { version = "^0.18", features = ["io"] }
+```
+
+`io` feature 提供 bridge，无需单独声明直接 `qubit-io` 依赖。若代码直接调用
+`qubit-io` API，请添加开发时使用的 sibling 路径依赖：
+
+```toml
+[dependencies]
+qubit-io = { version = "^0.21", path = "../rs-io" }
 ```
 
 ```toml

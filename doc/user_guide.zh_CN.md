@@ -410,8 +410,15 @@ assert_eq!(b"A?", &output[..written + finished]);
 
 ```toml
 [dependencies]
-qubit-io = "^0.20"
 qubit-codec = { version = "^0.18", features = ["io"] }
+```
+
+`io` feature 提供 bridge，无需单独声明直接 `qubit-io` 依赖。若代码直接调用
+`qubit-io` API，请添加开发时使用的 sibling 路径依赖：
+
+```toml
+[dependencies]
+qubit-io = { version = "^0.21", path = "../rs-io" }
 ```
 
 `TranscodeDecodeInput` 与 `TranscodeEncodeOutput` 对接缓冲式 `qubit-io` trait。refill 确认 EOF 后，达到 codec 最低长度的尾部先交给 `decode_eof`；只有仍不完整才进入 hook。同步 `transcode` 在仍有目标容量且继续驱动到 EOF 时会调用 `transcode_eof`；如果 unread buffer 已空，就传入空输入，让 decoder 处理内部保留状态。显式逐步驱动时，`transcode_eof_step` 只要目标容量非零，也会把空输入交给 decoder。`rs-codec-misc` 的 percent codec 会在此时把末尾 `%` 或 `%A` 解释为畸形转义：bridge 决定何时输入结束，格式 codec 决定尾部含义。

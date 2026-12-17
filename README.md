@@ -39,8 +39,16 @@ value codec registration and the `register_value_string_codec!` /
 
 ```toml
 [dependencies]
-qubit-io = "^0.20"
 qubit-codec = { version = "^0.18", features = ["io"] }
+```
+
+The `io` feature provides the bridge without requiring a separate direct
+`qubit-io` dependency. If your code calls `qubit-io` APIs directly, add the
+sibling path dependency used for development:
+
+```toml
+[dependencies]
+qubit-io = { version = "^0.21", path = "../rs-io" }
 ```
 
 ```toml
