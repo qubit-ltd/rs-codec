@@ -18,20 +18,74 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  prepare-path-dependency-snapshot:
+    runs-on: ubuntu-latest
+    outputs:
+      snapshot: ${{ steps.snapshot.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - id: snapshot
+        name: Resolve rs-io path dependency snapshot
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          manifest = tomllib.loads(Path("Cargo.toml").read_text())
+          declaration = manifest["workspace"]["metadata"]["rs-infra"]["path-dependencies"]["../rs-io"]
+          url = declaration["git"]
+          branch = declaration["branch"]
+          if not isinstance(url, str) or not url or "\n" in url or "\r" in url:
+              raise SystemExit("Invalid rs-io repository URL in Cargo.toml")
+          if not isinstance(branch, str) or not branch or "\n" in branch or "\r" in branch:
+              raise SystemExit("Invalid rs-io branch in Cargo.toml")
+          ref = f"refs/heads/{branch}"
+          subprocess.run(["git", "check-ref-format", ref], check=True)
+          result = subprocess.run(
+              ["git", "ls-remote", "--exit-code", "--heads", url, ref],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          matches = [line.split() for line in result.stdout.splitlines() if line.split()[-1:] == [ref]]
+          if len(matches) != 1 or len(matches[0]) != 2 or not re.fullmatch(r"[0-9a-fA-F]{40}", matches[0][0]):
+              raise SystemExit(f"Expected one immutable 40-hex SHA for {ref}")
+          sha = matches[0][0].lower()
+          snapshot = json.dumps([{"path": "../rs-io", "url": url, "branch": branch, "sha": sha}], separators=(",", ":"))
+          print(f"path=../rs-io url={url} branch={branch} sha={sha}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"snapshot={snapshot}\n")
+          PY
+
   rust-ci:
+    needs: prepare-path-dependency-snapshot
     permissions:
       contents: read
       pull-requests: write
       pages: write
       id-token: write
     uses: qubit-ltd/rs-infra-ci/.github/workflows/github-ci.yml@main
+    with:
+      path_dependency_snapshot: ${{ needs.prepare-path-dependency-snapshot.outputs.snapshot }}
 
   doc-examples:
+    needs: prepare-path-dependency-snapshot
     runs-on: ubuntu-latest
+    env:
+      RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ needs.prepare-path-dependency-snapshot.outputs.snapshot }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Prepare local path dependencies
-        run: ./.infra/bin/prepare-local-path-dependencies.sh
+        run: |
+          printf 'package_directory=%s\n' "$GITHUB_WORKSPACE"
+          printf 'path_dependency_snapshot=%s\n' "$RS_INFRA_PATH_DEPENDENCY_SNAPSHOT"
+          ./.infra/bin/prepare-local-path-dependencies.sh
+          printf 'rs_io_checkout_head=%s\n' "$(git -C "$GITHUB_WORKSPACE/../rs-io" rev-parse HEAD)"
       - name: Install Rust toolchain
         run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
