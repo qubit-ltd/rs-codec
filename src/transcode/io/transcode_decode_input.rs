@@ -24,6 +24,7 @@ use qubit_io::BufferedInput;
 use qubit_io::ByteInput;
 use qubit_io::Input;
 use qubit_io::SeekableByteInput;
+use qubit_io::TransferProgress;
 use qubit_utils::SliceRange;
 use qubit_utils::UncheckedSlice;
 use qubit_utils::allocation_error;
@@ -531,12 +532,26 @@ where
         if count == 0 {
             return Ok(0);
         }
+        let unread_before = self.unread_len();
         // SAFETY: The caller guarantees the destination range is valid.
-        let read = unsafe { self.input.read_unchecked(output, output_index, count) }.map_err(transfer_error_to_io)?;
-        if read > 0 {
-            self.eof_phase = EofPhase::Open;
+        let result = unsafe { self.input.read_unchecked(output, output_index, count) };
+        match result {
+            Ok(read) => {
+                if read > 0 || self.unread_len() != unread_before {
+                    self.eof_phase = EofPhase::Open;
+                }
+                Ok(read)
+            }
+            Err(error) => {
+                if self.unread_len() != unread_before
+                    || error.progress() != TransferProgress::Exact(0)
+                    || matches!(&error, qubit_io::TransferError::RecoveryRequired { .. })
+                {
+                    self.eof_phase = EofPhase::Open;
+                }
+                Err(transfer_error_to_io(error))
+            }
         }
-        Ok(read)
     }
 
     /// Decodes one codec value from the buffered unit input.
@@ -1176,8 +1191,40 @@ where
     /// Propagates wrapped input or buffer errors.
     #[inline]
     fn read(&mut self, output: &mut [u8]) -> Result<usize> {
-        // SAFETY: The full output slice is a valid destination range.
-        unsafe { self.read_unchecked(output, 0, output.len()) }
+        if output.is_empty() {
+            return Ok(0);
+        }
+        if self.input.capacity() < output.len() {
+            self.input
+                .try_reserve_capacity(output.len())
+                .map_err(allocation_error)?;
+        }
+        if self.unread_len() < output.len() {
+            match self.input.fill_until(output.len()) {
+                Ok(true) => {}
+                Ok(false) if self.unread_len() == 0 => return Ok(0),
+                Ok(false) => {}
+                Err(error) => {
+                    if self.unread_len() > 0 || error.progress() != TransferProgress::Exact(0) {
+                        self.eof_phase = EofPhase::Open;
+                    }
+                    return Err(if super::internal::is_retryable_interrupted(&error) {
+                        Error::new(ErrorKind::Interrupted, error)
+                    } else if error.kind() == ErrorKind::Interrupted {
+                        Error::new(ErrorKind::Other, error)
+                    } else {
+                        transfer_error_to_io(error)
+                    });
+                }
+            }
+        }
+        // SAFETY: The full output slice is valid. The prepared unread window
+        // makes this operation copy only buffered units into the destination.
+        let read = unsafe { self.input.read_unchecked(output, 0, output.len()) }.map_err(transfer_error_to_io)?;
+        if read > 0 {
+            self.eof_phase = EofPhase::Open;
+        }
+        Ok(read)
     }
 }
 
