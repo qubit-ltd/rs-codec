@@ -12,6 +12,7 @@ mod encode_output_error;
 mod transcode_progress_validation;
 
 use std::io::Error;
+use std::io::ErrorKind;
 
 use qubit_io::SeekError;
 use qubit_io::TransferError;
@@ -35,13 +36,24 @@ pub(super) fn seek_error_to_io(error: SeekError) -> Error {
     Error::new(error.kind(), error)
 }
 
-/// Reports whether a failed transfer confirms that no data was delivered.
+/// Reports whether a direct interrupted I/O failure is safe to retry.
 ///
 /// # Parameters
 ///
-/// * `error` - The transfer failure whose confirmed progress is inspected.
-pub(super) fn is_zero_progress(error: &TransferError) -> bool {
-    matches!(error.progress(), TransferProgress::Exact(0))
+/// * `error` - The structured failure returned by the wrapped output.
+///
+/// # Returns
+///
+/// Whether the failure is a direct `Interrupted` I/O error with exact zero
+/// progress and no unresolved earlier delivery to reconcile.
+pub(super) fn is_retryable_interrupted(error: &TransferError) -> bool {
+    matches!(
+        error,
+        TransferError::Io {
+            cause,
+            progress: TransferProgress::Exact(0),
+        } if cause.kind() == ErrorKind::Interrupted
+    )
 }
 
 pub(in crate::transcode::io) use codec_decode_driver::CodecDecodeDriver;
@@ -52,3 +64,28 @@ pub(super) use transcode_progress_validation::validate_encode_progress;
 pub(super) use transcode_progress_validation::validate_eof_decode_progress;
 
 pub(super) use super::eof_phase::EofPhase;
+
+#[cfg(test)]
+mod tests {
+    use std::io::Error;
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    use qubit_io::TransferError;
+    use qubit_io::TransferProgress;
+
+    use super::is_retryable_interrupted;
+
+    #[test]
+    fn test_recovery_required_interrupted_error_is_not_retryable() {
+        let cause = Arc::new(TransferError::from_io(
+            Error::from(ErrorKind::Interrupted),
+            TransferProgress::AtLeast(0),
+        ));
+        let error = TransferError::recovery_required(cause);
+
+        assert_eq!(TransferProgress::Exact(0), error.progress());
+        assert_eq!(ErrorKind::Interrupted, error.kind());
+        assert!(!is_retryable_interrupted(&error));
+    }
+}

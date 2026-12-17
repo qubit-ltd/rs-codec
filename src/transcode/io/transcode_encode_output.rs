@@ -26,7 +26,7 @@ use qubit_utils::SliceRange;
 use qubit_utils::allocation_error;
 
 use super::internal::capacity_error_to_invalid_data;
-use super::internal::is_zero_progress;
+use super::internal::is_retryable_interrupted;
 use super::internal::map_encode_value_result;
 use super::internal::seek_error_to_io;
 use super::internal::transfer_error_to_io;
@@ -940,7 +940,7 @@ where
         while written < input.len() {
             let count = match Output::write(&mut self.output, &input[written..]) {
                 Ok(count) => count,
-                Err(error) if is_zero_progress(&error) && error.kind() == ErrorKind::Interrupted => {
+                Err(error) if is_retryable_interrupted(&error) => {
                     continue;
                 }
                 Err(error) => return Err(transfer_error_to_io(error)),
