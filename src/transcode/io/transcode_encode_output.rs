@@ -53,10 +53,12 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// explicitly.
 ///
 /// Pending units should be flushed or recovered before this adapter is
-/// dropped. Its wrapped buffer makes a best-effort drain during drop unless
-/// recovery is indeterminate. It skips draining after a non-`Interrupted`
-/// write error, an impossible write count, or an inner I/O panic, and ignores
-/// any drain error.
+/// dropped. Its wrapped buffer makes a best-effort drain during drop whenever
+/// recovery is determinate, including a known undelivered suffix after an
+/// error with valid `Exact` progress. It skips draining when delivery is
+/// indeterminate, and ignores any drain error. An indeterminate buffer does
+/// not prove that the wrapped output had no external effect; reconcile those
+/// effects before replaying retained units.
 ///
 /// # Type Parameters
 ///
@@ -114,7 +116,10 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// `finish` commits final units, drains the buffered output, and flushes the
 /// wrapped sink. Use `finish_to_buffer` followed by `flush` when those steps
 /// need to be controlled separately. Dropping the adapter attempts a
-/// best-effort drain, but ignores errors because `Drop` cannot report them;
+/// best-effort drain while recovery is determinate, including a known suffix
+/// after a valid `Exact` error; it skips the attempt when delivery is
+/// indeterminate. It ignores errors because `Drop` cannot report them. Reconcile
+/// external effects before replaying units from an indeterminate recovery;
 /// call `flush` or recover with `into_parts` when delivery must be observable.
 #[must_use = "flush or recover pending output before dropping the adapter"]
 pub struct TranscodeEncodeOutput<O>
