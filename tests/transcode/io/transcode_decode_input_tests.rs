@@ -2391,7 +2391,10 @@ fn assert_nested_recovery_reopens_eof_phase(retry_pending: bool, path: NestedFai
     let mut output = [0_u32; 2];
     let mut decoder = EmptyRetryEofDecoder::default();
     if retry_pending {
-        assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap());
+        assert_eq!(
+            0,
+            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
+        );
         assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     } else {
         let mut complete_decoder = EmptyEofDecoder::default();
@@ -2447,14 +2450,22 @@ fn assert_nested_recovery_reopens_eof_phase(retry_pending: bool, path: NestedFai
 
 #[test]
 fn test_nested_recovery_reopens_complete_eof_before_refill_raw_read_and_batch() {
-    for path in [NestedFailurePath::Refill, NestedFailurePath::RawRead, NestedFailurePath::StandardRead] {
+    for path in [
+        NestedFailurePath::Refill,
+        NestedFailurePath::RawRead,
+        NestedFailurePath::StandardRead,
+    ] {
         assert_nested_recovery_reopens_eof_phase(false, path);
     }
 }
 
 #[test]
 fn test_nested_recovery_reopens_retry_eof_before_refill_raw_read_and_batch() {
-    for path in [NestedFailurePath::Refill, NestedFailurePath::RawRead, NestedFailurePath::StandardRead] {
+    for path in [
+        NestedFailurePath::Refill,
+        NestedFailurePath::RawRead,
+        NestedFailurePath::StandardRead,
+    ] {
         assert_nested_recovery_reopens_eof_phase(true, path);
     }
 }
@@ -2474,14 +2485,24 @@ fn test_exact_zero_io_error_preserves_eof_phase() {
         let mut output = [0_u32; 2];
         let mut decoder = EmptyRetryEofDecoder::default();
         if retry_pending {
-            assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap());
+            assert_eq!(
+                0,
+                input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
+            );
         } else {
             let mut complete_decoder = EmptyEofDecoder::default();
-            assert_eq!(2, input.transcode(&mut complete_decoder, &mut mapper, &mut output, 0, 2).unwrap());
+            assert_eq!(
+                2,
+                input
+                    .transcode(&mut complete_decoder, &mut mapper, &mut output, 0, 2)
+                    .unwrap()
+            );
             decoder.eof_calls = complete_decoder.eof_calls;
         }
         let expected_phase = if retry_pending { "RetryPending" } else { "Complete" };
-        let error = input.fill_until(1).expect_err("ordinary exact-zero I/O failure must be reported");
+        let error = input
+            .fill_until(1)
+            .expect_err("ordinary exact-zero I/O failure must be reported");
         assert_eq!(ErrorKind::BrokenPipe, error.kind());
         assert!(format!("{input:?}").contains(&format!("eof_phase: {expected_phase}")));
     }

@@ -118,9 +118,10 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// need to be controlled separately. Dropping the adapter attempts a
 /// best-effort drain while recovery is determinate, including a known suffix
 /// after a valid `Exact` error; it skips the attempt when delivery is
-/// indeterminate. It ignores errors because `Drop` cannot report them. Reconcile
-/// external effects before replaying units from an indeterminate recovery;
-/// call `flush` or recover with `into_parts` when delivery must be observable.
+/// indeterminate. It ignores errors because `Drop` cannot report them.
+/// Reconcile external effects before replaying units from an indeterminate
+/// recovery; call `flush` or recover with `into_parts` when delivery must be
+/// observable.
 #[must_use = "flush or recover pending output before dropping the adapter"]
 pub struct TranscodeEncodeOutput<O>
 where
