@@ -28,6 +28,7 @@ use qubit_utils::allocation_error;
 use super::internal::capacity_error_to_invalid_data;
 use super::internal::map_encode_value_result;
 use super::internal::seek_error_to_io;
+use super::internal::standard_transfer_error_to_io;
 use super::internal::transfer_error_to_io;
 use super::internal::validate_encode_progress;
 use crate::CapacityError;
@@ -286,7 +287,10 @@ where
     ///
     /// This method does not call [`Self::flush`] and performs no I/O. For
     /// `Pending`, a confirmed accepted prefix has been removed and the returned
-    /// buffer is the deterministic undelivered suffix, which may be retried.
+    /// buffer contains the deterministic undelivered suffix of adapter-owned
+    /// units, which may be retried. For a direct large `write_all`, use the
+    /// structured transfer progress in the error source to locate the accepted
+    /// prefix in the caller-owned input; that input is not returned here.
     /// `Indeterminate` means an inner I/O call unwound, a write returned an
     /// error without exact accepted-prefix information, or a write reported an
     /// impossible count. Reconcile external effects before replaying retained
@@ -931,7 +935,10 @@ where
         if input.is_empty() {
             return Ok(0);
         }
-        self.ensure_spare_capacity(1)?;
+        self.output.try_reserve_capacity(1).map_err(allocation_error)?;
+        self.output
+            .ensure_spare_capacity(1)
+            .map_err(standard_transfer_error_to_io)?;
         let (buffer, index, available) = self.output.spare_raw_parts_mut();
         let count = input.len().min(available);
         buffer[index..index + count].copy_from_slice(&input[..count]);
@@ -962,7 +969,7 @@ where
         if input.is_empty() {
             return Ok(());
         }
-        self.output.write_fully(input).map_err(transfer_error_to_io)
+        self.output.write_fully(input).map_err(standard_transfer_error_to_io)
     }
 
     /// Flushes buffered bytes to the wrapped output without finishing an
@@ -974,7 +981,7 @@ where
     /// the caller needs delivery and sink flushing to finish before continuing.
     #[inline]
     fn flush(&mut self) -> Result<()> {
-        TranscodeEncodeOutput::flush(self)
+        self.output.flush().map_err(standard_transfer_error_to_io)
     }
 }
 

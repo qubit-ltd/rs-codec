@@ -11,6 +11,7 @@ use core::fmt::Debug;
 use core::fmt::Formatter;
 use core::fmt::Result as FormatResult;
 use std::collections::TryReserveError;
+use std::error::Error as StdError;
 use std::io::Error;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -25,6 +26,7 @@ use qubit_io::ByteInput;
 use qubit_io::Input;
 use qubit_io::SeekableByteInput;
 use qubit_io::TransferProgress;
+use qubit_io::TransferResult;
 use qubit_utils::SliceRange;
 use qubit_utils::UncheckedSlice;
 use qubit_utils::allocation_error;
@@ -34,6 +36,7 @@ use super::internal::CodecDecodeDriver;
 use super::internal::EofPhase;
 use super::internal::capacity_error_to_invalid_data;
 use super::internal::seek_error_to_io;
+use super::internal::standard_transfer_error_to_io;
 use super::internal::transfer_error_to_io;
 use super::internal::validate_decode_progress;
 use super::internal::validate_eof_decode_progress;
@@ -263,11 +266,9 @@ where
             self.input.try_reserve_capacity(count).map_err(allocation_error)?;
         }
         let previous_unread = self.input.unread_len();
-        let result = self.input.fill_until(count).map_err(transfer_error_to_io);
-        if self.input.unread_len() > previous_unread {
-            self.eof_phase = EofPhase::Open;
-        }
-        result
+        let result = self.input.fill_until(count);
+        self.update_eof_phase(previous_unread, false, &result);
+        result.map_err(transfer_error_to_io)
     }
 
     /// Performs one decode step and preserves the transcoder stop status.
@@ -352,8 +353,12 @@ where
     /// This method does not read from the wrapped input. It passes the current
     /// unread buffer to [`Transcoder::transcode_eof`], validates the returned
     /// progress, and commits consumed source units before returning. An EOF
-    /// `NeedOutput` records a retry boundary at the current buffer tail. Any
-    /// decoder or progress-validation error clears that boundary.
+    /// `NeedOutput` records a retry boundary at the current buffer tail. The
+    /// first EOF step is dispatched even when the unread tail is empty, so a
+    /// decoder can drain state retained internally. A zero-capacity output
+    /// range and an already completed EOF window return zero progress without
+    /// dispatching another EOF step. Any decoder or progress-validation error
+    /// clears the retry boundary.
     ///
     /// # Type Parameters
     ///
@@ -373,7 +378,9 @@ where
     ///
     /// Returns validated EOF progress. A zero output count returns zero
     /// progress without calling the decoder; an empty input is still passed to
-    /// `transcode_eof` so decoders can handle EOF with retained state.
+    /// `transcode_eof` on the first EOF step so decoders can handle EOF with
+    /// retained state. Once EOF is `Complete`, later calls return zero
+    /// progress without dispatching again.
     ///
     /// # Errors
     ///
@@ -454,9 +461,10 @@ where
     /// Call this when abandoning a decoder after EOF returned
     /// [`TranscodeStatus::NeedOutput`] or `Complete` and switching to another
     /// decoder while leaving the unread buffer tail and input position
-    /// unchanged. Clearing the phase allows the next batch [`Self::transcode`]
-    /// call to resume ordinary decoding or dispatch EOF again. This method
-    /// does not reset or otherwise modify decoder state.
+    /// unchanged. Clearing the phase explicitly reopens the input window,
+    /// allowing the next batch [`Self::transcode`] call to resume ordinary
+    /// decoding or dispatch EOF again. This method does not reset or otherwise
+    /// modify decoder state.
     #[inline]
     pub fn clear_eof_retry(&mut self) {
         self.eof_phase = EofPhase::Open;
@@ -538,23 +546,8 @@ where
         let unread_before = self.unread_len();
         // SAFETY: The caller guarantees the destination range is valid.
         let result = unsafe { self.input.read_unchecked(output, output_index, count) };
-        match result {
-            Ok(read) => {
-                if read > 0 || self.unread_len() != unread_before {
-                    self.eof_phase = EofPhase::Open;
-                }
-                Ok(read)
-            }
-            Err(error) => {
-                if self.unread_len() != unread_before
-                    || error.progress() != TransferProgress::Exact(0)
-                    || matches!(&error, qubit_io::TransferError::RecoveryRequired { .. })
-                {
-                    self.eof_phase = EofPhase::Open;
-                }
-                Err(transfer_error_to_io(error))
-            }
-        }
+        self.update_eof_phase(unread_before, result.as_ref().is_ok_and(|read| *read > 0), &result);
+        result.map_err(transfer_error_to_io)
     }
 
     /// Decodes one codec value from the buffered unit input.
@@ -1167,12 +1160,57 @@ where
     /// Propagates errors from the wrapped input while refilling.
     #[inline]
     fn fill_more(&mut self) -> Result<bool> {
-        let result = self.input.fill_more().map_err(transfer_error_to_io);
-        if matches!(result, Ok(true)) {
+        let unread_before = self.unread_len();
+        let result = self.input.fill_more();
+        self.update_eof_phase(unread_before, false, &result);
+        result.map_err(transfer_error_to_io)
+    }
+
+    /// Reopens the EOF window when the refill changed buffered input or left
+    /// transfer progress or recovery state that makes the prior EOF result
+    /// stale.
+    ///
+    /// # Type Parameters
+    ///
+    /// - `T`: Successful value returned by the underlying transfer.
+    ///
+    /// # Parameters
+    ///
+    /// - `unread_before`: Number of unread units before the underlying
+    ///   operation.
+    /// - `consumed`: Whether that operation consumed buffered input.
+    /// - `result`: Structured result of the underlying transfer.
+    fn update_eof_phase<T>(&mut self, unread_before: usize, consumed: bool, result: &TransferResult<T>) {
+        let window_changed = self.unread_len() != unread_before;
+        let should_reopen = window_changed
+            || consumed
+            || result.as_ref().is_err_and(|error| {
+                error.progress() != TransferProgress::Exact(0) || transfer_error_requires_recovery(error)
+            });
+        if should_reopen {
             self.eof_phase = EofPhase::Open;
         }
-        result
     }
+}
+
+/// Checks whether a transfer error or one of its sources requires position
+/// recovery.
+///
+/// # Parameters
+///
+/// - `error`: Transfer failure whose source chain is inspected.
+fn transfer_error_requires_recovery(error: &qubit_io::TransferError) -> bool {
+    let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<qubit_io::TransferError>()
+            .is_some_and(|error| matches!(error, qubit_io::TransferError::RecoveryRequired { .. }))
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 impl<I> Read for TranscodeDecodeInput<I>
@@ -1203,33 +1241,25 @@ where
         if output.is_empty() {
             return Ok(0);
         }
-        if self.input.capacity() < output.len() {
-            self.input
-                .try_reserve_capacity(output.len())
-                .map_err(allocation_error)?;
-        }
-        if self.unread_len() < output.len() {
-            match self.input.fill_until(output.len()) {
-                Ok(true) => {}
-                Ok(false) if self.unread_len() == 0 => return Ok(0),
-                Ok(false) => {}
-                Err(error) => {
-                    if self.unread_len() > 0 || error.progress() != TransferProgress::Exact(0) {
-                        self.eof_phase = EofPhase::Open;
-                    }
-                    return Err(if super::internal::is_retryable_interrupted(&error) {
-                        Error::new(ErrorKind::Interrupted, error)
-                    } else if error.kind() == ErrorKind::Interrupted {
-                        Error::other(error)
-                    } else {
-                        transfer_error_to_io(error)
-                    });
-                }
+        if self.unread_len() == 0 {
+            if self.input.capacity() == 0 {
+                self.input.try_reserve_capacity(1).map_err(allocation_error)?;
+            }
+            let unread_before = self.unread_len();
+            let refill = self.input.fill_more();
+            self.update_eof_phase(unread_before, false, &refill);
+            let has_input = match refill {
+                Ok(has_input) => has_input,
+                Err(error) => return Err(standard_transfer_error_to_io(error)),
+            };
+            if !has_input {
+                return Ok(0);
             }
         }
-        // SAFETY: The full output slice is valid. The prepared unread window
-        // makes this operation copy only buffered units into the destination.
-        let read = unsafe { self.input.read_unchecked(output, 0, output.len()) }.map_err(transfer_error_to_io)?;
+        let count = self.unread_len().min(output.len());
+        // SAFETY: The full output slice is valid and count does not exceed its
+        // length.
+        let read = unsafe { self.input.read_unchecked(output, 0, count) }.map_err(transfer_error_to_io)?;
         if read > 0 {
             self.eof_phase = EofPhase::Open;
         }

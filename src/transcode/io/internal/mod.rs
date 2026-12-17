@@ -17,18 +17,6 @@ use qubit_io::SeekError;
 use qubit_io::TransferError;
 use qubit_io::TransferProgress;
 
-/// Returns whether an interrupted transfer has no confirmed progress and no
-/// outstanding recovery requirement, so a standard I/O caller may retry it.
-///
-/// # Parameters
-///
-/// - `error`: Structured transfer failure to classify.
-pub(super) fn is_retryable_interrupted(error: &TransferError) -> bool {
-    error.kind() == std::io::ErrorKind::Interrupted
-        && error.progress() == TransferProgress::Exact(0)
-        && error.recovery_cause().is_none()
-}
-
 /// Wraps a structured transfer failure while preserving its kind and source.
 ///
 /// # Parameters
@@ -36,6 +24,28 @@ pub(super) fn is_retryable_interrupted(error: &TransferError) -> bool {
 /// * `error` - The transfer failure produced by the underlying I/O adapter.
 pub(super) fn transfer_error_to_io(error: TransferError) -> Error {
     Error::new(error.kind(), error)
+}
+
+/// Converts transfer failures for standard I/O retry boundaries.
+///
+/// Only a direct interrupted I/O failure with exact zero progress and no
+/// recovery requirement retains `Interrupted`; other interrupted failures
+/// become `Other` while keeping the structured transfer error as their source.
+///
+/// # Parameters
+///
+/// - `error`: Structured transfer failure to convert for a standard I/O call.
+pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
+    let retryable = matches!(
+        &error,
+        TransferError::Io { cause, progress: TransferProgress::Exact(0) }
+            if cause.kind() == std::io::ErrorKind::Interrupted
+    ) && error.recovery_cause().is_none();
+    if error.kind() == std::io::ErrorKind::Interrupted && !retryable {
+        Error::other(error)
+    } else {
+        transfer_error_to_io(error)
+    }
 }
 
 /// Wraps a structured seek failure while preserving its kind and source.
