@@ -2731,8 +2731,8 @@ fn test_write_all_does_not_retry_interrupted_errors_with_progress_or_recovery() 
             assert_eq!(ErrorKind::Interrupted, cause.kind());
             assert_eq!(progress, cause.progress());
             assert_eq!(1, output.inner().calls, "recovery check must not reach the sink");
-            assert!(output.inner().bytes.is_empty());
         }
+        assert!(output.inner().bytes.is_empty());
     }
 }
 
