@@ -1977,6 +1977,7 @@ struct ScriptedReadInput {
 enum ScriptedReadEvent {
     Bytes(Vec<u8>),
     Failure(ErrorKind, qubit_io::TransferProgress),
+    WrappedFailure,
     Eof,
 }
 
@@ -2010,6 +2011,13 @@ impl Input for ScriptedReadInput {
                     progress,
                 ))
             }
+            ScriptedReadEvent::WrappedFailure => Err(qubit_io::TransferError::drain(
+                qubit_io::TransferError::from_io(
+                    Error::new(ErrorKind::Interrupted, "wrapped scripted read failure"),
+                    qubit_io::TransferProgress::Exact(0),
+                ),
+                qubit_io::TransferProgress::Exact(0),
+            )),
             ScriptedReadEvent::Eof => Ok(0),
         }
     }
@@ -2036,7 +2044,63 @@ fn test_std_read_keeps_progress_prefix_buffered_when_fill_fails() {
     assert_eq!(1, read);
     assert_eq!([0x5A, 0xA5], target);
     assert!(input.unread().is_empty());
+    assert_eq!(1, input.into_parts().0.calls);
+}
+
+#[test]
+fn test_std_read_returns_cached_short_prefix_before_next_source_failure() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([
+            ScriptedReadEvent::Failure(ErrorKind::Interrupted, qubit_io::TransferProgress::Exact(1)),
+            ScriptedReadEvent::Failure(ErrorKind::BrokenPipe, qubit_io::TransferProgress::Exact(0)),
+        ]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 2];
+
+    let error = Read::read(&mut input, &mut target).expect_err("partial source failure should be reported");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5; 2], target);
+    assert_eq!(&[0x5A], input.unread());
+    assert_eq!(1, input.inner().calls);
+
+    target.fill(0xA5);
+    assert_eq!(1, Read::read(&mut input, &mut target).unwrap());
+    assert_eq!([0x5A, 0xA5], target);
+    assert_eq!(1, input.inner().calls);
+
+    let error = Read::read(&mut input, &mut target).expect_err("the next source event should remain pending");
+    assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert_eq!(2, input.into_parts().0.calls);
+}
+
+#[test]
+fn test_std_read_exact_reads_across_short_buffer_windows() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::Bytes(vec![7]), ScriptedReadEvent::Bytes(vec![8])]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 2];
+
+    Read::read_exact(&mut input, &mut target).expect("read_exact should drive multiple short reads");
+    assert_eq!([7, 8], target);
+    assert_eq!(2, input.into_parts().0.calls);
+}
+
+#[test]
+fn test_std_read_large_target_returns_short_buffered_read() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::Bytes(vec![7, 8, 9])]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 8];
+
+    assert_eq!(1, Read::read(&mut input, &mut target).unwrap());
+    assert_eq!([7, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5], target);
+    assert_eq!(1, input.into_parts().0.calls);
 }
 
 #[test]
@@ -2100,6 +2164,35 @@ fn test_std_read_retries_direct_zero_progress_interruption() {
 }
 
 #[test]
+fn test_std_read_maps_wrapped_zero_progress_interruption_to_other() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::WrappedFailure]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 1];
+
+    let error = Read::read(&mut input, &mut target).expect_err("wrapped interruption must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5], target);
+    let cause = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("outer error should retain the structured transfer failure");
+    assert!(matches!(
+        cause,
+        qubit_io::TransferError::Drain {
+            cause,
+            progress: qubit_io::TransferProgress::Exact(0),
+        } if matches!(cause.as_ref(), qubit_io::TransferError::Io {
+            progress: qubit_io::TransferProgress::Exact(0),
+            ..
+        })
+    ));
+    assert_eq!(1, input.into_parts().0.calls);
+}
+
+#[test]
 fn test_raw_read_unknown_position_reopens_completed_eof_phase() {
     let source = ScriptedReadInput {
         events: VecDeque::from([
@@ -2130,6 +2223,131 @@ fn test_raw_read_unknown_position_reopens_completed_eof_phase() {
         .expect_err("unknown position must trigger the buffered input recovery check");
     assert_eq!(ErrorKind::InvalidData, error.kind());
     assert_eq!(1, decoder.eof_calls);
+}
+
+#[derive(Debug, Default)]
+struct EmptyRetryEofDecoder {
+    eof_calls: usize,
+}
+
+impl Transcoder for EmptyRetryEofDecoder {
+    type Input = u8;
+    type Output = u32;
+    type Error = TranscodeDecodeError<PairDecodeError>;
+
+    fn max_transcode_output_len(&self, len: usize) -> Result<usize, CapacityError> {
+        Ok(len)
+    }
+
+    fn reset(&mut self, _output: &mut [u32], _index: usize) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
+    fn transcode(
+        &mut self,
+        input: &[u8],
+        index: usize,
+        _output: &mut [u32],
+        _output_index: usize,
+    ) -> Result<TranscodeProgress, Self::Error> {
+        assert_eq!(index, input.len());
+        Ok(TranscodeProgress::need_input(crate::nonzero(1), 0, 0))
+    }
+
+    fn transcode_eof(
+        &mut self,
+        _input: &[u8],
+        _index: usize,
+        _output: &mut [u32],
+        _output_index: usize,
+    ) -> Result<TranscodeProgress, Self::Error> {
+        self.eof_calls += 1;
+        Ok(TranscodeProgress::need_output(crate::nonzero(2), 0, 0))
+    }
+
+    fn finish(&mut self, _output: &mut [u32], _index: usize) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+}
+
+fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standard_read: bool) {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([
+            ScriptedReadEvent::Eof,
+            ScriptedReadEvent::Failure(ErrorKind::BrokenPipe, qubit_io::TransferProgress::AtLeast(0)),
+        ]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut output = [0_u32; 1];
+    let mut mapper = map_error;
+    if retry_pending {
+        let mut decoder = EmptyRetryEofDecoder::default();
+        assert_eq!(
+            0,
+            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
+        );
+        assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
+    } else {
+        let mut decoder = EmptyEofDecoder::default();
+        let mut complete_output = [0_u32; 2];
+        assert_eq!(
+            2,
+            input
+                .transcode(&mut decoder, &mut mapper, &mut complete_output, 0, 2)
+                .unwrap()
+        );
+        assert!(format!("{input:?}").contains("eof_phase: Complete"));
+    }
+
+    let error = input
+        .fill_until(1)
+        .expect_err("uncertain zero-count refill should fail");
+    assert_eq!(ErrorKind::BrokenPipe, error.kind());
+    assert!(input.unread().is_empty());
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
+
+    let mut raw = [0_u8; 1];
+    let error = if use_standard_read {
+        Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
+    } else {
+        // SAFETY: The one-byte output slice is a valid destination range.
+        unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
+    };
+    assert_eq!(ErrorKind::InvalidData, error.kind());
+
+    let error = if retry_pending {
+        let mut decoder = EmptyRetryEofDecoder::default();
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
+            .unwrap_err()
+    } else {
+        let mut decoder = EmptyEofDecoder::default();
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
+            .unwrap_err()
+    };
+    assert_eq!(ErrorKind::InvalidData, error.kind());
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_complete_eof_before_raw_read_and_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(false, false);
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_complete_eof_before_standard_read_and_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(false, true);
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_retry_eof_before_raw_read_and_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(true, false);
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_retry_eof_before_standard_read_and_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(true, true);
 }
 
 #[test]
