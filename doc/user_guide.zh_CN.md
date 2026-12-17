@@ -423,7 +423,7 @@ qubit-io = { version = "^0.21", path = "../rs-io" }
 
 `TranscodeDecodeInput` 与 `TranscodeEncodeOutput` 对接缓冲式 `qubit-io` trait。refill 确认 EOF 后，达到 codec 最低长度的尾部先交给 `decode_eof`；只有仍不完整才进入 hook。同步 `transcode` 在仍有目标容量且继续驱动到 EOF 时会调用 `transcode_eof`；如果 unread buffer 已空，就传入空输入，让 decoder 处理内部保留状态。显式逐步驱动时，`transcode_eof_step` 只要目标容量非零，也会把空输入交给 decoder。`rs-codec-misc` 的 percent codec 会在此时把末尾 `%` 或 `%A` 解释为畸形转义：bridge 决定何时输入结束，格式 codec 决定尾部含义。
 
-`TranscodeDecodeInput` 不保存 decoder 内部状态，只记录当前 buffer 尾部是否有待续跑的 EOF 边界（EOF 返回 `NeedOutput` 时设置）。消费单元、成功执行 decode step、补入新单元或调用 seek 都会清除此边界，包括失败的 seek，以免后续 transcode 绕过 BufferedInput 的位置恢复错误；`consume(0)` 会保留它。若 EOF `NeedOutput` 后放弃当前 decoder，并在未消费或重定位 buffer 的情况下切换到另一个 decoder，应先调用 `clear_eof_retry()`。adapter 的 `reset` 只重置 decoder，不会清除此边界。
+`TranscodeDecodeInput` 不保存 decoder 内部状态。它将当前输入窗口记录为 open、等待重试 EOF（EOF 返回 `NeedOutput`）或已完成（EOF 返回 `Complete`）。窗口完成后，同一窗口内的非零批量读取和显式 EOF step 都返回零进度，不会再次派发 EOF。消费单元、成功执行 decode step、补入新单元或调用 seek 都会重新打开窗口，包括失败的 seek，以免后续 transcode 绕过 BufferedInput 的位置恢复错误；`consume(0)` 会保留当前阶段。若 EOF `NeedOutput` 后放弃当前 decoder，并在未消费或重定位 buffer 的情况下切换到另一个 decoder，应先调用 `clear_eof_retry()`。adapter 的 `reset` 只重置 decoder，不会改变输入窗口阶段。
 
 EOF step 只接受 `Complete` 或 `NeedOutput`。如果自定义 decoder 在 EOF 后仍成功返回 `NeedInput`，bridge 返回 `InvalidData`，且不提交该进度的源消费。此校验不回滚 decoder 状态或 decoder 已写入的输出。
 

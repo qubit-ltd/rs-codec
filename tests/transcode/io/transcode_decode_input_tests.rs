@@ -288,12 +288,12 @@ fn test_eof_retry_state_consume_zero_preserves_and_positive_clears() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
-    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
 
     input.consume(0);
-    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     input.consume(1);
-    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn test_eof_retry_state_transcode_step_clears_boundary() {
         Some(TranscodeProgress::need_input(crate::nonzero(2), 0, 0)),
         progress
     );
-    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
 }
 
 #[derive(Debug, Default)]
@@ -371,7 +371,7 @@ fn test_eof_retry_state_eof_error_clears_boundary() {
         )
         .expect_err("configured EOF decoder should fail");
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
 }
 
 #[test]
@@ -399,9 +399,9 @@ fn test_eof_tail_successful_seek_starts_new_window() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
-    assert!(format!("{input:?}").contains("eof_retry_pending: true"));
+    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     assert_eq!(input.seek(SeekFrom::Start(0)).unwrap(), 0);
-    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
     decoder
         .reset(&mut [], 0)
         .expect("reset decoder for new window");
@@ -426,7 +426,7 @@ fn test_eof_tail_failed_seek_requires_position_recovery() {
         ErrorKind::BrokenPipe,
         input.seek(SeekFrom::Start(0)).unwrap_err().kind()
     );
-    assert!(format!("{input:?}").contains("eof_retry_pending: false"));
+    assert!(format!("{input:?}").contains("eof_phase: Open"));
     assert!(input.unread().is_empty());
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
@@ -3029,6 +3029,48 @@ fn test_buffered_decode_input_dispatches_empty_eof_and_retries_output() {
             .expect("EOF output should complete after providing sufficient capacity"),
     );
     assert_eq!([42, 43], output);
+    assert_eq!(2, decoder.eof_calls);
+    assert_eq!(
+        TranscodeProgress::complete(0, 0),
+        input
+            .transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, 2)
+            .expect("completed EOF should be idempotent"),
+    );
+    assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(2, decoder.eof_calls);
+}
+
+#[test]
+fn test_batch_eof_complete_deduplicates_exact_and_short_returns() {
+    for count in [2, 3] {
+        let mut input = TranscodeDecodeInput::new(Cursor::new(vec![9_u8]));
+        let mut decoder = EmptyEofDecoder::default();
+        let mut mapper = map_error;
+        let mut output = [0_u32; 3];
+
+        assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 0, count).unwrap());
+        assert_eq!(1, decoder.eof_calls);
+        assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, count).unwrap());
+        assert_eq!(
+            TranscodeProgress::complete(0, 0),
+            input.transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, count).unwrap(),
+        );
+        assert_eq!(1, decoder.eof_calls);
+    }
+}
+
+#[test]
+fn test_completed_eof_dispatches_again_for_new_input_window() {
+    let source = ChunkedByteInput(VecDeque::from([Some(vec![7_u8]), None, Some(vec![8_u8])]));
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut output = [0_u32; 2];
+
+    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(1, decoder.eof_calls);
+    assert!(input.fill_until(1).unwrap());
+    assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
     assert_eq!(2, decoder.eof_calls);
 }
 
