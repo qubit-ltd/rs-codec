@@ -18,6 +18,9 @@ use qubit_io::SeekError;
 use qubit_io::TransferError;
 use qubit_io::TransferProgress;
 
+/// Includes the dependency's 64 inspected nodes and two codec wrapper nodes.
+const TRANSFER_ERROR_SOURCE_SCAN_BUDGET: usize = 66;
+
 /// Wraps a structured transfer failure while preserving its kind and source.
 ///
 /// # Parameters
@@ -29,10 +32,10 @@ pub(super) fn transfer_error_to_io(error: TransferError) -> Error {
 
 /// Converts transfer failures for standard I/O retry boundaries.
 ///
-/// Only a direct interrupted I/O failure with exact zero progress and no
-/// direct or nested recovery requirement retains `Interrupted`; other
-/// interrupted failures become `Other` while keeping the structured transfer
-/// error as their source.
+/// Only a direct interrupted I/O failure with exact zero progress and a fully
+/// inspected source chain with no recovery requirement retains `Interrupted`;
+/// other interrupted failures become `Other` while keeping the structured
+/// transfer error as their source.
 ///
 /// # Parameters
 ///
@@ -42,7 +45,7 @@ pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
         &error,
         TransferError::Io { cause, progress: TransferProgress::Exact(0) }
             if cause.kind() == std::io::ErrorKind::Interrupted
-    ) && !transfer_error_requires_recovery(&error);
+    ) && !transfer_error_may_require_recovery(&error);
     if error.kind() == std::io::ErrorKind::Interrupted && !retryable {
         Error::other(error)
     } else {
@@ -50,15 +53,18 @@ pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
     }
 }
 
-/// Checks whether a transfer error or one of its sources requires position
-/// recovery.
+/// Conservatively checks whether a transfer error or one of its sources may
+/// require position recovery.
 ///
 /// # Parameters
 ///
 /// - `error`: Transfer failure whose source chain is inspected.
-pub(super) fn transfer_error_requires_recovery(error: &TransferError) -> bool {
+pub(super) fn transfer_error_may_require_recovery(error: &TransferError) -> bool {
     let mut source: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(cause) = source {
+    for _ in 0..TRANSFER_ERROR_SOURCE_SCAN_BUDGET {
+        let Some(cause) = source else {
+            return false;
+        };
         if cause
             .downcast_ref::<TransferError>()
             .is_some_and(|error| matches!(error, TransferError::RecoveryRequired { .. }))
@@ -71,7 +77,7 @@ pub(super) fn transfer_error_requires_recovery(error: &TransferError) -> bool {
             .map(|inner| inner as &(dyn StdError + 'static))
             .or_else(|| cause.source());
     }
-    false
+    source.is_some()
 }
 
 /// Wraps a structured seek failure while preserving its kind and source.

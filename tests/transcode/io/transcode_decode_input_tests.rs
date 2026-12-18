@@ -7,6 +7,10 @@
 // =============================================================================
 
 use core::num::NonZeroUsize;
+use core::fmt::Display;
+use core::fmt::Formatter;
+use core::fmt::Result as FmtResult;
+use std::error::Error as StdError;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::io::Error;
@@ -16,6 +20,8 @@ use std::io::Result as IoResult;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use qubit_codec as codec;
 use qubit_codec::CapacityError;
@@ -2093,6 +2099,7 @@ struct ScriptedReadInput {
 enum ScriptedReadEvent {
     Bytes(Vec<u8>),
     Failure(ErrorKind, qubit_io::TransferProgress),
+    TransferFailure(qubit_io::TransferError),
     NestedRecoveryRequired,
     RecoveryRequired,
     WrappedFailure,
@@ -2129,6 +2136,7 @@ impl Input for ScriptedReadInput {
                     progress,
                 ))
             }
+            ScriptedReadEvent::TransferFailure(error) => Err(error),
             ScriptedReadEvent::NestedRecoveryRequired => {
                 let first = qubit_io::TransferError::from_io(
                     Error::from(ErrorKind::BrokenPipe),
@@ -2156,6 +2164,165 @@ impl Input for ScriptedReadInput {
             ScriptedReadEvent::Eof => Ok(0),
         }
     }
+}
+
+const SOURCE_CALL_LIMIT: usize = 256;
+
+#[derive(Debug)]
+struct SelfLoopSource {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Display for SelfLoopSource {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("self-loop source")
+    }
+}
+
+impl StdError for SelfLoopSource {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(calls <= SOURCE_CALL_LIMIT, "source traversal must stay bounded");
+        Some(self)
+    }
+}
+
+#[derive(Debug)]
+struct ChainSource(Option<Box<dyn StdError + Send + Sync>>);
+
+impl Display for ChainSource {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("finite source chain")
+    }
+}
+
+impl StdError for ChainSource {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.0.as_deref().map(|source| source as &(dyn StdError + 'static))
+    }
+}
+
+fn interrupted_transfer_with_chain(node_count: usize) -> qubit_io::TransferError {
+    let mut source: Option<Box<dyn StdError + Send + Sync>> = None;
+    for _ in 0..node_count {
+        source = Some(Box::new(ChainSource(source)));
+    }
+    qubit_io::TransferError::from_io(
+        Error::new(ErrorKind::Interrupted, source.expect("chain has at least one node")),
+        qubit_io::TransferProgress::Exact(0),
+    )
+}
+
+#[test]
+fn test_std_read_bounds_cyclic_interrupted_source_chain() {
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let error = qubit_io::TransferError::from_io(
+        Error::new(
+            ErrorKind::Interrupted,
+            SelfLoopSource { calls: Arc::clone(&source_calls) },
+        ),
+        qubit_io::TransferProgress::Exact(0),
+    );
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::TransferFailure(error)]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 1];
+
+    let error = Read::read(&mut input, &mut target).expect_err("cyclic cause must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5], target);
+    let transfer = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("original structured transfer error should remain directly available");
+    assert!(matches!(
+        transfer,
+        qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+            if cause.kind() == ErrorKind::Interrupted
+    ));
+    assert_eq!(1, input.into_parts().0.calls);
+    assert!(source_calls.load(Ordering::SeqCst) < SOURCE_CALL_LIMIT);
+}
+
+#[test]
+fn test_std_read_retries_exact_scan_boundary_and_rejects_one_more_node() {
+    for node_count in [64, 65] {
+        let source = ScriptedReadInput {
+            events: VecDeque::from([
+                ScriptedReadEvent::TransferFailure(interrupted_transfer_with_chain(node_count)),
+                ScriptedReadEvent::Bytes(vec![9]),
+            ]),
+            calls: 0,
+        };
+        let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+        let mut target = [0xA5; 1];
+        let result = Read::read(&mut input, &mut target);
+        if node_count == 64 {
+            assert_eq!(
+                1,
+                result.expect("a chain ending at the dependency budget is retryable")
+            );
+            assert_eq!([9], target);
+            assert_eq!(2, input.into_parts().0.calls);
+        } else {
+            let error = result.expect_err("a chain beyond the budget is conservatively rejected");
+            assert_eq!(ErrorKind::Other, error.kind());
+            assert_eq!([0xA5], target);
+            let transfer = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+                .expect("original structured transfer error should remain directly available");
+            assert!(matches!(
+                transfer,
+                qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+                    if cause.kind() == ErrorKind::Interrupted
+            ));
+            assert_eq!(1, input.into_parts().0.calls);
+        }
+    }
+}
+
+#[test]
+fn test_std_read_reopens_completed_eof_for_uninspectable_source_chain() {
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let cyclic = qubit_io::TransferError::from_io(
+        Error::new(
+            ErrorKind::Interrupted,
+            SelfLoopSource { calls: Arc::clone(&source_calls) },
+        ),
+        qubit_io::TransferProgress::Exact(0),
+    );
+    let source = ScriptedReadInput {
+        events: VecDeque::from([
+            ScriptedReadEvent::Eof,
+            ScriptedReadEvent::TransferFailure(cyclic),
+            ScriptedReadEvent::Eof,
+        ]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut output = [0_u32; 2];
+
+    assert_eq!(
+        2,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+    );
+    let mut target = [0xA5; 1];
+    let error = Read::read(&mut input, &mut target).expect_err("cyclic interruption must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5], target);
+
+    assert_eq!(
+        0,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+    );
+    assert_eq!(3, input.inner().calls, "the reopened EOF window must refill again");
+    assert_eq!(2, decoder.eof_calls, "the reopened window must dispatch EOF again");
+    assert!(source_calls.load(Ordering::SeqCst) < SOURCE_CALL_LIMIT);
 }
 
 #[test]

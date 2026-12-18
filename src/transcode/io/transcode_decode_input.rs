@@ -36,7 +36,7 @@ use super::internal::EofPhase;
 use super::internal::capacity_error_to_invalid_data;
 use super::internal::seek_error_to_io;
 use super::internal::standard_transfer_error_to_io;
-use super::internal::transfer_error_requires_recovery;
+use super::internal::transfer_error_may_require_recovery;
 use super::internal::transfer_error_to_io;
 use super::internal::validate_decode_progress;
 use super::internal::validate_eof_decode_progress;
@@ -1188,8 +1188,9 @@ where
     }
 
     /// Reopens the EOF window when the refill changed buffered input or left
-    /// transfer progress or recovery state that makes the prior EOF result
-    /// stale.
+    /// transfer progress or a recovery state that may make the prior EOF
+    /// result stale. An incomplete source-chain scan is treated conservatively
+    /// as requiring recovery.
     ///
     /// # Type Parameters
     ///
@@ -1206,7 +1207,7 @@ where
         let should_reopen = window_changed
             || consumed
             || result.as_ref().is_err_and(|error| {
-                error.progress() != TransferProgress::Exact(0) || transfer_error_requires_recovery(error)
+                error.progress() != TransferProgress::Exact(0) || transfer_error_may_require_recovery(error)
             });
         if should_reopen {
             self.eof_phase = EofPhase::Open;
@@ -1234,12 +1235,14 @@ where
     /// Propagates wrapped input or buffer errors. A failure leaves the
     /// destination unchanged; confirmed bytes already buffered remain
     /// available for a later read. A direct or nested structured recovery
-    /// requirement reopens the EOF window even at exact zero progress.
+    /// requirement, or a source chain that cannot be fully inspected within
+    /// the bounded scan, reopens the EOF window even at exact zero progress.
     /// Ordinary zero-progress `Interrupted` failures preserve the window so
     /// standard I/O can retry them. Other raw input failures reopen the window
     /// when unread data changed, progress was reported, or location is unknown.
     /// An exact zero-progress failure with an unchanged buffer preserves the
-    /// existing EOF phase unless it requires recovery.
+    /// existing EOF phase only when the bounded scan confirms that recovery is
+    /// not required.
     #[inline]
     fn read(&mut self, output: &mut [u8]) -> Result<usize> {
         if output.is_empty() {
