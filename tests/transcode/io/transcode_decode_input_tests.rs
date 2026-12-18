@@ -3943,12 +3943,20 @@ fn test_step_temporary_zero_keeps_batch_window_open() {
     let mut mapper = map_error;
     let mut output = [u32::MAX; 2];
 
-    assert_eq!(None, input.transcode_step(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(
+        None,
+        input
+            .transcode_step(&mut decoder, &mut mapper, &mut output, 0, 2)
+            .unwrap()
+    );
     assert_eq!(1, input.inner().calls);
     assert_eq!([u32::MAX; 2], output);
     assert_eq!(0, decoder.eof_calls);
 
-    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(
+        2,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+    );
     assert_eq!(3, input.inner().calls);
     assert_eq!([7, 8], output);
     assert_eq!(1, decoder.eof_calls);
