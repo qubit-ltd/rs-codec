@@ -1891,8 +1891,8 @@ fn test_buffered_encode_output_finish_to_buffer_full_pending_defers_delivery() {
     let mut encoder = FinishEncoder::default();
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
 
-    let written = encode_with(&mut output, &mut encoder, &[0x1234], 0, 1)
-        .expect("encoding should fill the output buffer");
+    let written =
+        encode_with(&mut output, &mut encoder, &[0x1234], 0, 1).expect("encoding should fill the output buffer");
     assert_eq!(written, 1);
     assert_eq!(output.spare_capacity(), 0);
     assert!(output.inner().units.is_empty());
