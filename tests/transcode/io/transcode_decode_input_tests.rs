@@ -373,6 +373,17 @@ fn test_eof_retry_state_eof_error_clears_boundary() {
         .transcode_eof_step(&mut FailingEofDecoder, &mut map_error, &mut [0_u32; 1], 0, 1)
         .expect_err("configured EOF decoder should fail");
     assert_eq!(ErrorKind::InvalidData, error.kind());
+
+    let mut decoder = EofRetryDecoder::default();
+    let mut output = [99_u32; 4];
+    assert_eq!(
+        2,
+        input
+            .transcode(&mut decoder, &mut map_error, &mut output, 1, 2)
+            .expect("batch should resume with ordinary decoding after EOF error")
+    );
+    assert_eq!([99, 7, 8, 99], output);
+    assert_eq!(["ordinary", "eof"], decoder.calls.as_slice());
 }
 
 #[test]
@@ -2415,6 +2426,7 @@ fn test_stream_position_preserves_pending_eof_retry() {
     assert!(matches!(progress.status(), codec::TranscodeStatus::NeedOutput { required } if required.get() == 2));
     assert_eq!([0xAAAA], short_output);
     let before_reads = input.inner().reads;
+    assert!(input.unread().is_empty());
     assert_eq!(1, decoder.eof_calls);
     assert_eq!(1, Seek::stream_position(&mut input).unwrap());
 
@@ -2422,13 +2434,82 @@ fn test_stream_position_preserves_pending_eof_retry() {
     assert_eq!(
         2,
         input
-            .transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, 2)
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 2)
             .unwrap()
-            .written()
     );
     assert_eq!([7, 8], output);
     assert_eq!(2, decoder.eof_calls);
     assert_eq!(before_reads, input.inner().reads);
+}
+
+#[derive(Debug)]
+struct MoveThenPanicSeekInput {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+}
+
+impl Input for MoveThenPanicSeekInput {
+    type Item = u8;
+
+    unsafe fn read_unchecked(
+        &mut self,
+        output: &mut [u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.reads += 1;
+        Read::read(&mut self.inner, &mut output[index..index + count]).map_err(super::internal::transfer_error)
+    }
+}
+
+impl io_crate::Seekable for MoveThenPanicSeekInput {
+    type Unit = u8;
+
+    fn seek_to(&mut self, position: SeekFrom) -> std::result::Result<u64, qubit_io::SeekError> {
+        let moved = Seek::seek(&mut self.inner, position)
+            .map_err(|error| qubit_io::SeekError::primary(error, None, None))?;
+        panic!("seek moved to {moved} before panicking");
+    }
+}
+
+#[test]
+fn test_moving_seek_unwind_reopens_completed_eof_before_batch_refill() {
+    let source = MoveThenPanicSeekInput {
+        inner: Cursor::new(vec![7]),
+        reads: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut initial_decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut initial_output = [99_u32; 2];
+    assert_eq!(
+        2,
+        input
+            .transcode(&mut initial_decoder, &mut mapper, &mut initial_output, 0, 2)
+            .expect("initial batch should consume input and complete EOF")
+    );
+    assert_eq!([7, 8], initial_output);
+    assert!(input.unread().is_empty());
+    assert_eq!(1, input.inner().inner.position());
+    let reads_before_seek = input.inner().reads;
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = input.seek(SeekFrom::Start(0));
+    }));
+    assert!(panic.is_err());
+    assert_eq!(0, input.inner().inner.position());
+
+    let mut decoder = EmptyEofDecoder::default();
+    let mut output = [99_u32; 2];
+    assert_eq!(
+        2,
+        input
+            .transcode(&mut decoder, &mut mapper, &mut output, 0, 2)
+            .expect("batch should refill the position changed before seek panicked")
+    );
+    assert!(input.inner().reads > reads_before_seek);
+    assert_eq!(1, decoder.eof_calls);
+    assert_eq!([7, 8], output);
 }
 
 #[derive(Debug, Default)]
@@ -2476,7 +2557,14 @@ impl Transcoder for EmptyRetryEofDecoder {
     }
 }
 
-fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standard_read: bool) {
+#[derive(Clone, Copy)]
+enum RefillObservation {
+    ImmediateBatch,
+    RawReadThenBatch,
+    StandardReadThenBatch,
+}
+
+fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, observation: RefillObservation) {
     let source = ScriptedReadInput {
         events: VecDeque::from([
             ScriptedReadEvent::Eof,
@@ -2487,19 +2575,21 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
     let mut input = TranscodeDecodeInput::with_capacity(source, 1);
     let mut output = [0_u32; 1];
     let mut mapper = map_error;
+    let mut retry_decoder = EmptyRetryEofDecoder::default();
+    let mut complete_decoder = EmptyEofDecoder::default();
     if retry_pending {
-        let mut decoder = EmptyRetryEofDecoder::default();
         assert_eq!(
             0,
-            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
+            input
+                .transcode(&mut retry_decoder, &mut mapper, &mut output, 0, 1)
+                .unwrap()
         );
     } else {
-        let mut decoder = EmptyEofDecoder::default();
         let mut complete_output = [0_u32; 2];
         assert_eq!(
             2,
             input
-                .transcode(&mut decoder, &mut mapper, &mut complete_output, 0, 2)
+                .transcode(&mut complete_decoder, &mut mapper, &mut complete_output, 0, 2)
                 .unwrap()
         );
     }
@@ -2510,47 +2600,99 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert!(input.unread().is_empty());
 
-    let mut raw = [0_u8; 1];
-    let error = if use_standard_read {
-        Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
-    } else {
-        // SAFETY: The one-byte output slice is a valid destination range.
-        unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
-    };
-    assert_eq!(ErrorKind::InvalidData, error.kind());
-
+    let eof_calls_before_batch = if retry_pending { retry_decoder.eof_calls } else { complete_decoder.eof_calls };
+    let mut sentinel = [0xAAAA_u32; 1];
     let error = if retry_pending {
-        let mut decoder = EmptyRetryEofDecoder::default();
-        input
-            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
-            .unwrap_err()
+        let error = match observation {
+            RefillObservation::ImmediateBatch => input
+                .transcode(&mut retry_decoder, &mut mapper, &mut sentinel, 0, 1)
+                .unwrap_err(),
+            RefillObservation::RawReadThenBatch | RefillObservation::StandardReadThenBatch => {
+                let mut raw = [0_u8; 1];
+                let read_error = if matches!(observation, RefillObservation::StandardReadThenBatch) {
+                    Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
+                } else {
+                    // SAFETY: The one-byte output slice is a valid destination range.
+                    unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
+                };
+                assert_eq!(ErrorKind::InvalidData, read_error.kind());
+                input
+                    .transcode(&mut retry_decoder, &mut mapper, &mut sentinel, 0, 1)
+                    .unwrap_err()
+            }
+        };
+        assert_eq!(eof_calls_before_batch, retry_decoder.eof_calls);
+        error
     } else {
-        let mut decoder = EmptyEofDecoder::default();
-        input
-            .transcode(&mut decoder, &mut mapper, &mut output, 0, 1)
-            .unwrap_err()
+        let error = match observation {
+            RefillObservation::ImmediateBatch => input
+                .transcode(&mut complete_decoder, &mut mapper, &mut sentinel, 0, 1)
+                .unwrap_err(),
+            RefillObservation::RawReadThenBatch | RefillObservation::StandardReadThenBatch => {
+                let mut raw = [0_u8; 1];
+                let read_error = if matches!(observation, RefillObservation::StandardReadThenBatch) {
+                    Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
+                } else {
+                    // SAFETY: The one-byte output slice is a valid destination range.
+                    unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
+                };
+                assert_eq!(ErrorKind::InvalidData, read_error.kind());
+                input
+                    .transcode(&mut complete_decoder, &mut mapper, &mut sentinel, 0, 1)
+                    .unwrap_err()
+            }
+        };
+        assert_eq!(eof_calls_before_batch, complete_decoder.eof_calls);
+        error
     };
     assert_eq!(ErrorKind::InvalidData, error.kind());
+    let recovery = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("batch error should retain its transfer error");
+    assert!(matches!(
+        recovery,
+        qubit_io::TransferError::Io {
+            cause,
+            progress: qubit_io::TransferProgress::Exact(0),
+        } if cause.kind() == ErrorKind::InvalidData
+            && cause.get_ref().is_some_and(|payload| {
+                matches!(payload.downcast_ref::<qubit_io::TransferError>(),
+                    Some(qubit_io::TransferError::RecoveryRequired { .. }))
+            })
+    ));
+    assert_eq!([0xAAAA], sentinel);
+    assert_eq!(2, input.inner().calls);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_complete_eof_before_raw_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(false, false);
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::RawReadThenBatch);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_complete_eof_before_standard_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(false, true);
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::StandardReadThenBatch);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_retry_eof_before_raw_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(true, false);
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::RawReadThenBatch);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_retry_eof_before_standard_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(true, true);
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::StandardReadThenBatch);
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_complete_eof_before_immediate_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::ImmediateBatch);
+}
+
+#[test]
+fn test_at_least_zero_refill_reopens_retry_eof_before_immediate_batch() {
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::ImmediateBatch);
 }
 
 #[derive(Clone, Copy)]
