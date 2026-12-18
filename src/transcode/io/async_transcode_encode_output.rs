@@ -424,20 +424,20 @@ where
 
     /// Polls one cancellation-safe encoder operation.
     ///
-    /// The adapter may first deliver previously pending output to make a
-    /// conservative spare range available. Once it invokes `encoder`, it
-    /// advances the produced units and returns immediately without another
-    /// poll. The returned [`TranscodeProgress`] is therefore the exact source
-    /// range committed by this call. Any `Pending` returned while draining old
-    /// units belongs to this poll operation and consumes no current input; once
-    /// the sink wakes the task, a later poll may finish that drain and invoke
-    /// the encoder exactly once. Progress and errors are relative to that one
-    /// invocation, not cumulative across polls or the whole input slice. A
-    /// valid zero-count input completes with zero progress without delivering
-    /// old output; an invalid range is rejected before capacity preparation.
-    /// Capacity planning, allocation, or old-output delivery can fail before
-    /// the encoder runs, and preparation can return `Pending` before consuming
-    /// current input.
+    /// The adapter first validates the input range. A valid zero-count range
+    /// completes with zero progress without preparing capacity or delivering
+    /// old output. For nonzero input, capacity planning, allocation, or
+    /// delivery of older output may fail or return `Pending` before the encoder
+    /// runs. One outer poll can perform multiple ready underlying writes while
+    /// delivering old output; delivery statistics accumulate confirmed units
+    /// across those writes. Once the encoder runs, produced units are committed
+    /// and the poll returns without another poll; its [`TranscodeProgress`]
+    /// describes that single encoding call. For example, one poll can deliver
+    /// `ab` and then pend with `cd` retained; after wake, a later poll can get
+    /// `Exact(0)`, leaving `cd` pending and current input `x` unencoded. If the
+    /// same poll delivered `ab` before its later `Exact(0)`, its error may
+    /// include `ab` in the accumulated delivery count. An outer poll is not one
+    /// underlying write.
     ///
     /// # Type Parameters
     ///
@@ -448,7 +448,8 @@ where
     /// # Parameters
     ///
     /// * `cx` - Task context used by the sink to register readiness.
-    /// * `encoder` - Streaming encoder used for the conversion.
+    /// * `encoder` - Streaming encoder called once after nonzero-input
+    ///   preflight and old-output delivery complete.
     /// * `map_error` - Maps transcoder errors into I/O errors.
     /// * `input` - Source values.
     /// * `input_index` - First source value to transcode.
@@ -456,8 +457,13 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `Pending` while making output space, without consuming input,
-    /// or `Ready` with one validated encoder progress report or an error.
+    /// Returns `Pending` while making output space without consuming input, or
+    /// `Ready` with one validated encoder progress report or an error. Zero
+    /// input returns zero progress after range validation. For nonzero input,
+    /// preflight or old-output delivery can happen before encoding. A single
+    /// poll may accumulate confirmed delivery over multiple underlying writes;
+    /// if an earlier poll delivered `ab` and pended with `cd` retained, a later
+    /// `Exact(0)` leaves `cd` pending and input `x` unencoded.
     ///
     /// # Errors
     ///
@@ -466,9 +472,13 @@ where
     /// zero-count completion happen before output preparation; zero count
     /// returns zero progress without handing off pending units. Preparation can
     /// deliver old units or return `Pending` before the encoder sees current
-    /// input. An error is scoped to the current poll: a prefix confirmed by an
-    /// earlier poll may already be removed, while a later `Exact(0)` can leave
-    /// a suffix pending and current input unencoded. An encoder error does not
+    /// input. An error is scoped to the current poll, but its delivery progress
+    /// can accumulate across multiple underlying writes in that poll. A
+    /// prefix confirmed by an earlier poll may already be removed. Thus, if an
+    /// earlier poll delivered `ab` before pending, a resumed poll that gets
+    /// `Exact(0)` can leave `cd` pending and current input `x` unencoded; if
+    /// `ab` was delivered in the same poll, the error's accumulated count can
+    /// include it. An encoder error does not
     /// provide general transactional rollback or complete progress: the encoder
     /// may already have advanced, but units written by its failing call are not
     /// committed to this adapter's pending output. Do not replay the original
@@ -559,7 +569,8 @@ where
     ///
     /// # Parameters
     ///
-    /// * `encoder` - Encoder invoked once after output space is available.
+    /// * `encoder` - Encoder invoked once after nonzero-input preflight and
+    ///   old-output delivery complete.
     /// * `map_error` - Maps encoder errors to I/O errors.
     /// * `input` - Source values borrowed for this operation.
     /// * `input_index` - Starting source offset.
@@ -574,7 +585,13 @@ where
     /// Returns range, capacity, allocation, delivery, contract or mapped
     /// encoder errors, with pending units retained as described by
     /// [`Self::poll_transcode`]. The returned error is for the poll that
-    /// produced it; confirmed delivery from earlier polls is not rolled back.
+    /// produced it; confirmed delivery from earlier polls may already have
+    /// been removed. One poll can contain multiple underlying writes, so its
+    /// delivery error may accumulate confirmed units across those writes. For
+    /// example, if an earlier poll delivered `ab` and pended with `cd` still
+    /// buffered, a resumed poll that encounters `Exact(0)` can leave `cd`
+    /// pending and `x` unencoded; the error only describes delivery in that
+    /// resumed poll, not a replay of the prior `ab`.
     pub async fn transcode_async<E, M, Value>(
         &mut self,
         encoder: &mut E,
