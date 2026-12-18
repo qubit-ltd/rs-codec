@@ -229,10 +229,12 @@ where
     ///
     /// Querying this reference performs no I/O. Units accepted by the wrapped
     /// output may be visible through it, subject to that output's own
-    /// buffering; units still pending in this adapter are not. Preparing spare
-    /// capacity may deliver pending units before a later encode or write is
-    /// accepted, and an error may follow a prefix accepted by the wrapped
-    /// output.
+    /// buffering. Units known to be undelivered have not been passed to the
+    /// wrapped output. Preparing spare capacity may deliver pending units
+    /// before a later encode or write is accepted, and an error may follow a
+    /// prefix accepted by the wrapped output. An `Indeterminate` recovery state
+    /// may retain units the wrapped output has already accepted; reconcile
+    /// external effects before replaying them.
     ///
     /// # Returns
     ///
@@ -831,10 +833,15 @@ where
     /// Finishes the encoder and flushes the wrapped unit output.
     ///
     /// This calls [`Self::finish_to_buffer`] to write final units into the
-    /// internal spare buffer, growing it when
-    /// [`Transcoder::max_finish_output_len`] exceeds the current capacity, then
-    /// drains this layer and flushes the wrapped output. A delivery or flush
-    /// error can therefore be returned after the encoder has finished;
+    /// internal spare buffer. If the current pending-unit count plus
+    /// [`Transcoder::max_finish_output_len`] exceeds the total current
+    /// capacity, `finish_to_buffer` may grow the buffer before delivery or
+    /// flush. Capacity planning or allocation errors may return before
+    /// delivery. For example, one pending unit plus a one-unit bound requires
+    /// total capacity two; an empty buffer plus that bound requires one. After
+    /// `finish_to_buffer` succeeds, `finish` drains this layer and flushes the
+    /// wrapped output. A delivery or flush error can therefore be returned
+    /// after the encoder has finished;
     /// calling `finish` again invokes
     /// the encoder again and may fail or duplicate a trailer. Use
     /// `finish_to_buffer` followed by a separate `flush` when successful
