@@ -482,11 +482,11 @@ where
     /// delivery, contract, or mapped transcoder errors. Range validation and
     /// zero-count completion happen before output preparation; zero count
     /// returns `Complete(0, 0)` without handing off pending units. Preparation
-    /// can deliver old units or return `Pending` before the encoder sees current
-    /// input. An error is scoped to the current poll, but its delivery progress
-    /// can accumulate across multiple underlying writes in that poll. A
-    /// prefix confirmed by an earlier poll may already be removed. For example,
-    /// if this poll first delivers `ab` and a later write fails with
+    /// can deliver old units or return `Pending` before the encoder sees
+    /// current input. An error is scoped to the current poll, but its delivery
+    /// progress can accumulate across multiple underlying writes in that poll.
+    /// A prefix confirmed by an earlier poll may already be removed. For
+    /// example, if this poll first delivers `ab` and a later write fails with
     /// `Exact(0)`, the error can report accumulated `Exact(2)` while `cd`
     /// remains pending. If a previous poll already confirmed `ab`, this poll's
     /// first write can fail with `Exact(0)`; `cd` remains pending and `x` is
@@ -598,7 +598,8 @@ where
     /// One validated progress report describing committed source consumption.
     /// For nonzero input, successful progress describes exactly one encoder
     /// invocation; advance a larger source range by `read()` and call again.
-    /// A zero-count call returns `Complete(0, 0)` without encoding or preflight.
+    /// A zero-count call returns `Complete(0, 0)` without encoding or
+    /// preflight.
     ///
     /// # Errors
     ///
