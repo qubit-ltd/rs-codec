@@ -54,9 +54,14 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// explicitly. [`Self::finish`] finalizes the encoder, drains its buffered
 /// output, and delegates flush to the wrapped output.
 /// [`Self::finish_to_buffer`] separates successful finalization from later
-/// delivery. Successful finalization commits the encoder phase and trailer; if
-/// later delivery fails, use [`Self::flush`] to continue instead of calling
-/// `finish` again.
+/// delivery. Successful finalization commits the encoder phase and trailer;
+/// after it succeeds, use [`Self::flush`] to deliver without finalizing again.
+/// A delivery error from composite `finish` can occur after the encoder is
+/// complete. Inspect the structured error and recovery state at each layer
+/// before continuing: an outer `Exact` alone is insufficient, `AtLeast` is a
+/// lower bound, and `Indeterminate` requires review of external effects. Use
+/// `flush` only when confirmed prefixes, retained suffixes, direct changes,
+/// and external effects establish deterministic continuation.
 ///
 /// Pending units should be flushed or recovered before this adapter is
 /// dropped. Its wrapped buffer makes a best-effort drain during drop whenever
@@ -814,11 +819,21 @@ where
 
     /// Finishes the encoder and flushes the wrapped unit output.
     ///
-    /// This method writes final units directly into the internal spare buffer,
-    /// growing it when [`Transcoder::max_finish_output_len`] exceeds the
-    /// current capacity, then drains the buffer and flushes the wrapped output.
-    /// Finalization occurs once before delivery; if delivery fails, retry
-    /// [`Self::flush`] instead of calling `finish` again.
+    /// This calls [`Self::finish_to_buffer`] to write final units into the
+    /// internal spare buffer, growing it when
+    /// [`Transcoder::max_finish_output_len`] exceeds the current capacity, then
+    /// drains this layer and flushes the wrapped output. A delivery or flush
+    /// error can therefore be returned after the encoder has finished;
+    /// calling `finish` again invokes
+    /// the encoder again and may fail or duplicate a trailer. Use
+    /// `finish_to_buffer` followed by a separate `flush` when successful
+    /// finalization must be an explicit boundary. After a composite `finish`
+    /// delivery error, inspect the structured error and each layer's recovery
+    /// state before continuing. An outer `Exact` alone does not establish
+    /// continuation; `AtLeast` is only a lower bound, and `Indeterminate`
+    /// requires review of external effects. Continue with `flush` only when
+    /// confirmed prefixes, retained suffixes, direct modifications, and
+    /// external effects make continuation deterministic.
     ///
     /// # Type Parameters
     ///
@@ -874,8 +889,9 @@ where
     /// Returns [`ErrorKind::Other`] if output recovery is indeterminate, or
     /// capacity planning, allocation, or transcoder finalization errors. The
     /// indeterminate recovery check happens before querying or invoking the
-    /// encoder. It does not perform output I/O; use [`Self::finish`] to deliver
-    /// the buffered final units and flush the wrapped output.
+    /// encoder. It does not perform output I/O. After this method succeeds,
+    /// call [`Self::flush`] to deliver the buffered final units without
+    /// finalizing the encoder again.
     ///
     /// # Panics
     ///
