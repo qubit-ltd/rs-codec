@@ -1868,7 +1868,10 @@ fn test_buffered_encode_output_finish_to_buffer_defers_delivery() {
 
 #[test]
 fn test_finish_delivery_error_retries_flush_without_repeating_trailer() {
-    let inner = FinishErrorOutput { fail_once: true, ..FinishErrorOutput::default() };
+    let inner = FinishErrorOutput {
+        fail_once: true,
+        ..FinishErrorOutput::default()
+    };
     let mut output = TranscodeEncodeOutput::with_capacity(inner, 3);
     let mut encoder = TrailerEncoder::default();
     let mut mapper = |_| Error::other("trailer encoder error");
@@ -1878,11 +1881,21 @@ fn test_finish_delivery_error_retries_flush_without_repeating_trailer() {
         .expect_err("the first exact sink error should be returned");
 
     assert_eq!(ErrorKind::Other, error.kind());
-    assert_eq!(1, encoder.finish_calls, "finish invokes the encoder once before delivery");
-    assert_eq!(&[0xeeee], output.inner().units.as_slice(), "the sink confirms only its prefix");
+    assert_eq!(
+        1, encoder.finish_calls,
+        "finish invokes the encoder once before delivery"
+    );
+    assert_eq!(
+        &[0xeeee],
+        output.inner().units.as_slice(),
+        "the sink confirms only its prefix"
+    );
     output.flush().expect("retry only the retained trailer suffix");
     assert_eq!(&[0xeeee, 0xbeef, 0xdead], output.inner().units.as_slice());
-    assert_eq!(1, encoder.finish_calls, "flush must not invoke encoder finalization again");
+    assert_eq!(
+        1, encoder.finish_calls,
+        "flush must not invoke encoder finalization again"
+    );
 }
 
 #[derive(Debug, Default)]
