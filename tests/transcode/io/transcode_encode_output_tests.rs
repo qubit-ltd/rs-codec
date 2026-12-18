@@ -1996,8 +1996,12 @@ fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
         .get_ref()
         .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
         .expect("flush failure should retain transfer diagnostics");
-    assert!(matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe));
-    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    assert!(
+        matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe)
+    );
+    let original_fault = latched_transfer
+        .raw_io_error()
+        .expect("flush failure should retain its raw I/O diagnostic");
     assert_eq!(ErrorKind::BrokenPipe, original_fault.kind());
     assert_eq!("output write failure", original_fault.to_string());
 
@@ -2017,16 +2021,26 @@ fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
         .expect("recovery error should retain its transfer payload");
     assert!(matches!(transfer, qubit_io::TransferError::RecoveryRequired { .. }));
     assert_eq!(TransferProgress::Exact(0), transfer.progress());
-    let cause = transfer.recovery_cause().expect("latched failure should be the recovery cause");
+    let cause = transfer
+        .recovery_cause()
+        .expect("latched failure should be the recovery cause");
     assert_eq!(latched_transfer.kind(), cause.kind());
     assert_eq!(latched_transfer.progress(), cause.progress());
     assert_eq!(ErrorKind::BrokenPipe, cause.kind());
     assert_eq!(TransferProgress::AtLeast(0), cause.progress());
-    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
-    let recovery_fault = cause.raw_io_error().expect("recovery cause should retain its raw I/O diagnostic");
+    let original_fault = latched_transfer
+        .raw_io_error()
+        .expect("flush failure should retain its raw I/O diagnostic");
+    let recovery_fault = cause
+        .raw_io_error()
+        .expect("recovery cause should retain its raw I/O diagnostic");
     assert_eq!(original_fault.kind(), recovery_fault.kind());
     assert_eq!(original_fault.to_string(), recovery_fault.to_string());
-    assert_eq!(0, encoder.max_finish_queries.get(), "recovery check must precede capacity query");
+    assert_eq!(
+        0,
+        encoder.max_finish_queries.get(),
+        "recovery check must precede capacity query"
+    );
     assert!(!encoder.finished, "encoder.finish must not run");
 
     let (_inner, recovery) = output.into_parts();
@@ -2053,8 +2067,12 @@ fn test_finish_returns_error_for_indeterminate_output() {
         .get_ref()
         .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
         .expect("flush failure should retain transfer diagnostics");
-    assert!(matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe));
-    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    assert!(
+        matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe)
+    );
+    let original_fault = latched_transfer
+        .raw_io_error()
+        .expect("flush failure should retain its raw I/O diagnostic");
     assert_eq!(ErrorKind::BrokenPipe, original_fault.kind());
     assert_eq!("output write failure", original_fault.to_string());
 
@@ -2074,16 +2092,26 @@ fn test_finish_returns_error_for_indeterminate_output() {
         .expect("recovery error should retain its transfer payload");
     assert!(matches!(transfer, qubit_io::TransferError::RecoveryRequired { .. }));
     assert_eq!(TransferProgress::Exact(0), transfer.progress());
-    let cause = transfer.recovery_cause().expect("latched failure should be the recovery cause");
+    let cause = transfer
+        .recovery_cause()
+        .expect("latched failure should be the recovery cause");
     assert_eq!(latched_transfer.kind(), cause.kind());
     assert_eq!(latched_transfer.progress(), cause.progress());
     assert_eq!(ErrorKind::BrokenPipe, cause.kind());
     assert_eq!(TransferProgress::AtLeast(0), cause.progress());
-    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
-    let recovery_fault = cause.raw_io_error().expect("recovery cause should retain its raw I/O diagnostic");
+    let original_fault = latched_transfer
+        .raw_io_error()
+        .expect("flush failure should retain its raw I/O diagnostic");
+    let recovery_fault = cause
+        .raw_io_error()
+        .expect("recovery cause should retain its raw I/O diagnostic");
     assert_eq!(original_fault.kind(), recovery_fault.kind());
     assert_eq!(original_fault.to_string(), recovery_fault.to_string());
-    assert_eq!(0, encoder.max_finish_queries.get(), "recovery check must precede capacity query");
+    assert_eq!(
+        0,
+        encoder.max_finish_queries.get(),
+        "recovery check must precede capacity query"
+    );
     assert!(!encoder.finished, "encoder.finish must not run");
 
     let (_inner, recovery) = output.into_parts();
@@ -3170,10 +3198,7 @@ fn test_sync_mirror_flush_requires_recovery() {
         other => other,
     };
     assert_eq!(qubit_io::TransferProgress::Exact(2), mirror.progress());
-    assert_eq!(
-        Some(qubit_io::TransferProgress::AtLeast(0)),
-        mirror.mirrored_progress()
-    );
+    assert_eq!(Some(qubit_io::TransferProgress::AtLeast(0)), mirror.mirrored_progress());
     let branch = mirror.branch_error().expect("mirror branch error");
     assert_eq!(ErrorKind::InvalidData, branch.kind());
     assert_eq!(qubit_io::TransferProgress::AtLeast(0), branch.progress());

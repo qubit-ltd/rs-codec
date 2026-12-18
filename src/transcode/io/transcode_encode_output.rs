@@ -329,7 +329,10 @@ where
     /// The wrapped output and this layer's pending or indeterminate recovery
     /// units.
     ///
-    /// Units whose transfer to the wrapped output this layer has confirmed and removed are excluded from the recovery buffer. An `Indeterminate` buffer may overlap with units already accepted downstream but not confirmed by this layer.
+    /// Units whose transfer to the wrapped output this layer has confirmed and
+    /// removed are excluded from the recovery buffer. An `Indeterminate` buffer
+    /// may overlap with units already accepted downstream but not confirmed by
+    /// this layer.
     #[must_use = "the returned output and recovery status must be handled"]
     #[inline]
     pub fn into_parts(self) -> (O, BufferedOutputRecovery<O::Item>) {
