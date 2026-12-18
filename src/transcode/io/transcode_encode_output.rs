@@ -48,12 +48,14 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// lets one buffered output drive different encoders without nesting buffers or
 /// storing codec-specific state in the buffer owner.
 ///
-/// [`Self::flush`] only drains already buffered units and does not finish an
-/// encoder. State-aware streaming encoders can use [`Self::reset`],
-/// [`Self::transcode`], and [`Self::finish`] explicitly. [`Self::finish`]
-/// finalizes the encoder, drains its buffered output, and flushes the wrapped
-/// sink; [`Self::finish_to_buffer`] separates successful finalization from
-/// later delivery.
+/// [`Self::flush`] drains already buffered units, delegates flush to the
+/// wrapped output, and does not finish an encoder. State-aware streaming
+/// encoders can use [`Self::reset`], [`Self::transcode`], and [`Self::finish`]
+/// explicitly. [`Self::finish`] finalizes the encoder, drains its buffered
+/// output, and delegates flush to the wrapped output. [`Self::finish_to_buffer`]
+/// separates successful finalization from later delivery. Successful
+/// finalization commits the encoder phase and trailer; if later delivery fails,
+/// use [`Self::flush`] to continue instead of calling `finish` again.
 ///
 /// Pending units should be flushed or recovered before this adapter is
 /// dropped. Its wrapped buffer makes a best-effort drain during drop whenever
@@ -116,9 +118,16 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
-/// `finish` commits final units, drains the buffered output, and flushes the
-/// wrapped sink. Use `finish_to_buffer` followed by `flush` when those steps
-/// need to be controlled separately. Dropping the adapter attempts a
+/// `finish` commits final units, drains the buffered output, and delegates
+/// flush to the wrapped output. If a downstream layer buffers writes, an exact
+/// count reported by this adapter may describe only units handed to that
+/// layer, not delivery to the final sink. Use `finish_to_buffer` followed by
+/// `flush` when finalization success must be recorded before delivery. After a
+/// delivery error, inspect its structured `TransferError` cause and each
+/// layer's recovery state. Retry with `flush` only when the confirmed prefix,
+/// remaining units, and any direct changes through the wrapped output make
+/// continuation determinate; an outer `Exact` alone does not establish that
+/// the final sink saw only that prefix. Dropping the adapter attempts a
 /// best-effort drain while recovery is determinate, including a known suffix
 /// after a valid `Exact` error; it skips the attempt when delivery is
 /// indeterminate. It ignores errors because `Drop` cannot report them.
@@ -317,13 +326,17 @@ where
         self.output.into_parts()
     }
 
-    /// Drains buffered units to the wrapped output without finishing any
-    /// encoder stream. If the wrapped output buffers writes, ownership moves
-    /// to that downstream layer; flushing that layer remains separate.
+    /// Drains this layer's buffered units and delegates flush to the wrapped
+    /// output without finishing any encoder stream. If the wrapped output
+    /// buffers writes, an exact count here can describe only transfer to that
+    /// layer, whose own flush is then attempted as part of this call.
     ///
     /// # Errors
     ///
-    /// Returns errors from the wrapped output while flushing pending units.
+    /// Returns errors from downstream writes or flush. Inspect the structured
+    /// cause and relevant recovery state at each layer before continuing; this
+    /// layer's exact handoff count does not by itself determine final-sink
+    /// delivery.
     #[inline]
     pub fn flush(&mut self) -> Result<()> {
         self.output.flush().map_err(transfer_error_to_io)

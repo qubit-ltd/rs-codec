@@ -330,10 +330,14 @@ where
     ///
     /// # Errors
     ///
-    /// Returns output-delivery or flush errors from the wrapped output. Exact
-    /// progress removes the confirmed prefix and leaves a deterministic
-    /// pending suffix. An indeterminate delivery requires external-effect
-    /// reconciliation, even if recovery returns an empty buffer.
+    /// Returns output-delivery or flush errors from the wrapped output. The
+    /// reported top-level progress may include work performed by deeper
+    /// buffered layers. Inspect the structured `TransferError` cause and use
+    /// `into_parts` at each layer to locate its retained suffix and recovery
+    /// state. For example, an outer buffer can become empty after handing off
+    /// four units while its sink accepts `ab`; `Exact(2)` then describes that
+    /// deeper flush, and the inner layer retains `cd`. Cancellation or unwind
+    /// can leave external effects uncertain; reconcile them before replay.
     pub async fn flush_async(&mut self) -> Result<()> {
         self.output.flush_async().await.map_err(transfer_error_to_io)
     }
@@ -351,10 +355,12 @@ where
     ///
     /// # Errors
     ///
-    /// Returns output-delivery errors from the wrapped output. Exact progress
-    /// leaves the deterministic suffix after the confirmed prefix pending. An
-    /// indeterminate delivery requires external-effect reconciliation, even if
-    /// recovery returns an empty buffer.
+    /// Returns output-delivery errors from the directly wrapped output. Exact
+    /// progress identifies this layer's confirmed handoff and retained suffix;
+    /// it does not flush a deeper layer. Inspect the structured
+    /// `TransferError` cause and each layer's `into_parts` recovery state.
+    /// Reconcile external effects after indeterminate delivery, cancellation,
+    /// or a caught unwind before replaying units.
     pub async fn drain_async(&mut self) -> Result<()> {
         let capacity = self.output.capacity();
         self.output
@@ -426,7 +432,12 @@ where
     /// units belongs to this poll operation and consumes no current input; once
     /// the sink wakes the task, a later poll may finish that drain and invoke
     /// the encoder exactly once. Progress and errors are relative to that one
-    /// invocation, not cumulative across polls or the whole input slice.
+    /// invocation, not cumulative across polls or the whole input slice. A
+    /// valid zero-count input completes with zero progress without delivering
+    /// old output; an invalid range is rejected before capacity preparation.
+    /// Capacity planning, allocation, or old-output delivery can fail before
+    /// the encoder runs, and preparation can return `Pending` before consuming
+    /// current input.
     ///
     /// # Type Parameters
     ///
@@ -450,10 +461,15 @@ where
     ///
     /// # Errors
     ///
-    /// Returns invalid input ranges, output delivery, allocation, contract, or
-    /// mapped transcoder errors. Pending units remain retained after a failed
-    /// asynchronous delivery. An encoder error does not provide general
-    /// transactional rollback or complete progress: the encoder may already
+    /// Returns invalid input ranges, capacity planning, allocation, output
+    /// delivery, contract, or mapped transcoder errors. Range validation and
+    /// zero-count completion happen before output preparation; zero count
+    /// returns zero progress without handing off pending units. Preparation can
+    /// deliver old units or return `Pending` before the encoder sees current
+    /// input. An error is scoped to the current poll: a prefix confirmed by an
+    /// earlier poll may already be removed, while a later `Exact(0)` can leave
+    /// a suffix pending and current input unencoded. An encoder error does not
+    /// provide general transactional rollback or complete progress: the encoder may already
     /// have advanced, but units written by its failing call are not committed
     /// to this adapter's pending output. Do not replay the original input
     /// range unless the concrete encoder provides an explicit recovery
@@ -557,7 +573,8 @@ where
     ///
     /// Returns range, capacity, allocation, delivery, contract or mapped
     /// encoder errors, with pending units retained as described by
-    /// [`Self::poll_transcode`].
+    /// [`Self::poll_transcode`]. The returned error is for the poll that
+    /// produced it; confirmed delivery from earlier polls is not rolled back.
     pub async fn transcode_async<E, M, Value>(
         &mut self,
         encoder: &mut E,
@@ -588,15 +605,19 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `Ok(())` after final units are committed to the buffer.
+    /// Returns `Ok(())` after final units are committed to the buffer. This
+    /// commits the encoder's finish phase; call `flush_async` to continue later
+    /// delivery instead of finishing the encoder again.
     ///
     /// # Errors
     ///
     /// Returns capacity planning, output delivery, allocation, or mapped finish
-    /// errors. Call [`Self::flush_async`] after this method to deliver
-    /// final units. Keeping finalization separate from delivery lets a
-    /// caller record the completed lifecycle before any later suspension
-    /// point.
+    /// errors. Capacity preparation may hand off older output before finishing.
+    /// Call [`Self::flush_async`] after successful finalization to deliver final
+    /// units. Keeping finalization separate from delivery lets a caller record
+    /// the committed lifecycle before any later suspension point; after a
+    /// delivery error, inspect per-layer structured recovery and do not finish
+    /// again.
     ///
     /// # Panics
     ///
