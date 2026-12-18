@@ -227,8 +227,12 @@ where
 
     /// Returns a shared reference to the wrapped unit output.
     ///
-    /// Pending units remain in this adapter's internal buffer and are not
-    /// visible through the returned output until [`Self::flush`] succeeds.
+    /// Querying this reference performs no I/O. Units accepted by the wrapped
+    /// output may be visible through it, subject to that output's own
+    /// buffering; units still pending in this adapter are not. Preparing spare
+    /// capacity may deliver pending units before a later encode or write is
+    /// accepted, and an error may follow a prefix accepted by the wrapped
+    /// output.
     ///
     /// # Returns
     ///
