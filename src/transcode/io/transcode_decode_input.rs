@@ -891,9 +891,9 @@ where
     /// raw/single-value reads changes the input context; callers remain
     /// responsible for the decoder lifecycle. A successful
     /// `SeekFrom::Current(0)` query preserves the EOF phase, while a failed
-    /// query reopens it and may require position recovery. If switching decoders
-    /// after EOF `NeedOutput` without consuming or repositioning the buffer,
-    /// call [`Self::clear_eof_retry`] first.
+    /// query reopens it and may require position recovery. If switching
+    /// decoders after EOF `NeedOutput` without consuming or repositioning the
+    /// buffer, call [`Self::clear_eof_retry`] first.
     pub fn transcode<D, M, Value>(
         &mut self,
         decoder: &mut D,
