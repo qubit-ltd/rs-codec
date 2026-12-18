@@ -1045,11 +1045,19 @@ where
     /// # Errors
     ///
     /// Returns seek errors from the wrapped input. A successful `Current(0)`
-    /// query preserves the EOF phase; other seeks and failed queries reopen it.
+    /// query preserves the EOF phase; other seeks reopen it before delegation,
+    /// and failed queries reopen it after delegation. This only invalidates
+    /// this adapter's EOF phase before the buffered input handles the seek; it
+    /// does not guarantee recovery of a nonempty window if the wrapped seek
+    /// unwinds.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
+        let is_query = matches!(position, SeekFrom::Current(0));
+        if !is_query {
+            self.eof_phase = EofPhase::Open;
+        }
         let result = self.input.seek_to(position);
-        if !matches!(position, SeekFrom::Current(0)) || result.is_err() {
+        if is_query && result.is_err() {
             self.eof_phase = EofPhase::Open;
         }
         result.map_err(seek_error_to_io)
