@@ -39,6 +39,7 @@ use qubit_codec::TranscodeStatus;
 use qubit_codec::Transcoder;
 use qubit_io::BufferedOutputRecovery;
 use qubit_io::Output;
+use qubit_io::TransferProgress;
 use thiserror::Error as ThisError;
 
 use super::internal::PairEncodeError;
@@ -799,6 +800,8 @@ struct FinishEncoder {
     finished: bool,
     fail_finish: bool,
     transcode_calls: usize,
+    max_finish_queries: Cell<usize>,
+    fail_max_finish_output_len: bool,
 }
 
 #[derive(Debug, Default)]
@@ -850,7 +853,12 @@ impl Transcoder for FinishEncoder {
     }
 
     fn max_finish_output_len(&self) -> Result<usize, CapacityError> {
-        Ok(1)
+        self.max_finish_queries.set(self.max_finish_queries.get() + 1);
+        if self.fail_max_finish_output_len {
+            Err(CapacityError::OutputLengthOverflow)
+        } else {
+            Ok(1)
+        }
     }
 
     noop_reset!(u16);
@@ -1982,15 +1990,43 @@ fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
     units[index] = 0x11;
     // SAFETY: The spare unit above was initialized.
     unsafe { output.advance(1) };
-    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+    let latched_flush_error = output.flush().expect_err("sink fails");
+    assert_eq!(ErrorKind::BrokenPipe, latched_flush_error.kind());
+    let latched_transfer = latched_flush_error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("flush failure should retain transfer diagnostics");
+    assert!(matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe));
+    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    assert_eq!(ErrorKind::BrokenPipe, original_fault.kind());
+    assert_eq!("output write failure", original_fault.to_string());
 
-    let mut encoder = FinishEncoder::default();
+    let mut encoder = FinishEncoder {
+        fail_max_finish_output_len: true,
+        ..FinishEncoder::default()
+    };
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
     let result = catch_unwind(AssertUnwindSafe(|| output.finish_to_buffer(&mut encoder, &mut mapper)));
     let error = result
         .expect("indeterminate finish must return an error, not panic")
         .expect_err("must reject indeterminate recovery");
     assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("recovery error should retain its transfer payload");
+    assert!(matches!(transfer, qubit_io::TransferError::RecoveryRequired { .. }));
+    assert_eq!(TransferProgress::Exact(0), transfer.progress());
+    let cause = transfer.recovery_cause().expect("latched failure should be the recovery cause");
+    assert_eq!(latched_transfer.kind(), cause.kind());
+    assert_eq!(latched_transfer.progress(), cause.progress());
+    assert_eq!(ErrorKind::BrokenPipe, cause.kind());
+    assert_eq!(TransferProgress::AtLeast(0), cause.progress());
+    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    let recovery_fault = cause.raw_io_error().expect("recovery cause should retain its raw I/O diagnostic");
+    assert_eq!(original_fault.kind(), recovery_fault.kind());
+    assert_eq!(original_fault.to_string(), recovery_fault.to_string());
+    assert_eq!(0, encoder.max_finish_queries.get(), "recovery check must precede capacity query");
     assert!(!encoder.finished, "encoder.finish must not run");
 
     let (_inner, recovery) = output.into_parts();
@@ -2011,15 +2047,43 @@ fn test_finish_returns_error_for_indeterminate_output() {
     units[index] = 0x11;
     // SAFETY: The spare unit above was initialized.
     unsafe { output.advance(1) };
-    assert_eq!(ErrorKind::BrokenPipe, output.flush().expect_err("sink fails").kind());
+    let latched_flush_error = output.flush().expect_err("sink fails");
+    assert_eq!(ErrorKind::BrokenPipe, latched_flush_error.kind());
+    let latched_transfer = latched_flush_error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("flush failure should retain transfer diagnostics");
+    assert!(matches!(latched_transfer, qubit_io::TransferError::Io { cause, progress: TransferProgress::AtLeast(0) } if cause.kind() == ErrorKind::BrokenPipe));
+    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    assert_eq!(ErrorKind::BrokenPipe, original_fault.kind());
+    assert_eq!("output write failure", original_fault.to_string());
 
-    let mut encoder = FinishEncoder::default();
+    let mut encoder = FinishEncoder {
+        fail_max_finish_output_len: true,
+        ..FinishEncoder::default()
+    };
     let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
     let result = catch_unwind(AssertUnwindSafe(|| output.finish(&mut encoder, &mut mapper)));
     let error = result
         .expect("indeterminate finish must return an error, not panic")
         .expect_err("must reject indeterminate recovery");
     assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("recovery error should retain its transfer payload");
+    assert!(matches!(transfer, qubit_io::TransferError::RecoveryRequired { .. }));
+    assert_eq!(TransferProgress::Exact(0), transfer.progress());
+    let cause = transfer.recovery_cause().expect("latched failure should be the recovery cause");
+    assert_eq!(latched_transfer.kind(), cause.kind());
+    assert_eq!(latched_transfer.progress(), cause.progress());
+    assert_eq!(ErrorKind::BrokenPipe, cause.kind());
+    assert_eq!(TransferProgress::AtLeast(0), cause.progress());
+    let original_fault = latched_transfer.raw_io_error().expect("flush failure should retain its raw I/O diagnostic");
+    let recovery_fault = cause.raw_io_error().expect("recovery cause should retain its raw I/O diagnostic");
+    assert_eq!(original_fault.kind(), recovery_fault.kind());
+    assert_eq!(original_fault.to_string(), recovery_fault.to_string());
+    assert_eq!(0, encoder.max_finish_queries.get(), "recovery check must precede capacity query");
     assert!(!encoder.finished, "encoder.finish must not run");
 
     let (_inner, recovery) = output.into_parts();
