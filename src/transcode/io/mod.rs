@@ -10,7 +10,12 @@
 //! I/O failures from [`qubit_io`] are wrapped in [`std::io::Error`] at the
 //! inherent and standard-library trait boundaries. The wrapper retains the
 //! original [`qubit_io::TransferError`] or [`qubit_io::SeekError`] as its
-//! source. Inherent methods preserve the wrapped error kind. Standard
+//! source. Inherent methods generally preserve the wrapped I/O error kind.
+//! When recovery is already required, synchronous
+//! [`TranscodeEncodeOutput::finish_to_buffer`] returns
+//! [`std::io::ErrorKind::Other`] and retains the structured
+//! [`qubit_io::TransferError::RecoveryRequired`] payload and its cause.
+//! [`TranscodeEncodeOutput::finish`] propagates that error unchanged. Standard
 //! `Read`/`Write` operations preserve `Interrupted` only when retrying is safe:
 //! an interrupted transfer with progress or an outstanding recovery
 //! requirement uses outer [`std::io::ErrorKind::Other`] to prevent automatic
