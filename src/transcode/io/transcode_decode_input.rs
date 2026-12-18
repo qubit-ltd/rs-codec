@@ -254,8 +254,11 @@ where
     /// # Returns
     ///
     /// Returns `true` when at least `count` units are buffered; `false` if EOF
-    /// prevents reaching that count. Buffered units remain available in either
-    /// case.
+    /// or a zero read prevents reaching that count during this attempt.
+    /// Buffered units, including a short unread tail, remain available in
+    /// either case. A zero read can indicate temporary unavailability, so
+    /// `false` does not by itself establish EOF. The wrapped input is probed
+    /// only when `count` exceeds the current unread length.
     ///
     /// # Errors
     ///
@@ -273,7 +276,11 @@ where
 
     /// Performs one decode step and preserves the transcoder stop status.
     ///
-    /// `None` means that the wrapped input reached EOF with no buffered units.
+    /// `None` means that no units were buffered and this call's refill got no
+    /// units. A zero read can indicate temporary unavailability as well as
+    /// EOF; callers decide whether the current input window has ended and
+    /// explicitly dispatch EOF with [`Self::transcode_eof_step`] only after
+    /// confirming the end of that window.
     /// Consumed input is committed before this method returns. Callers can use
     /// the returned [`TranscodeProgress`] to distinguish `NeedOutput` from an
     /// incomplete input tail without guessing from the unread buffer alone.
@@ -862,15 +869,29 @@ where
     /// the accumulated output length. Use `transcode_step` and commit each
     /// successful progress result when previously decoded values must
     /// remain observable after a later failure.
+    /// This batch method treats a zero read as the end of the current input
+    /// window for this attempt. It dispatches EOF either when the buffer is
+    /// empty and `fill_more` returns zero, or when decoding reports
+    /// `NeedInput` and `fill_until(required)` cannot reach the requested
+    /// unread count. The latter retains any short tail for EOF decoding.
+    /// `fill_until` probes the wrapped input only when `required` exceeds the
+    /// current unread length; newly buffered units reopen the EOF window.
+    /// A zero read can be temporary, so callers that need to distinguish it
+    /// from final EOF should use the step methods, wait or probe for more
+    /// input, and explicitly dispatch EOF only after confirming the window has
+    /// ended. The step methods do not infer EOF from a zero read.
+    ///
     /// The method does not refill for later values once the requested output
     /// range is full; the underlying input may still prefetch units beyond
     /// that range during an earlier read. If EOF processing stops with
     /// `NeedOutput`, the next batch call resumes EOF processing directly;
     /// a short return, including zero, does not mean conversion is complete.
     /// Use the step methods when the exact stop reason is needed. Explicitly
-    /// refilling new units, seeking, or switching to raw/single-value reads
-    /// changes the input context; callers remain responsible for the decoder
-    /// lifecycle when continuing after such a switch. If switching decoders
+    /// refilling new units, a seek that moves the position, or switching to
+    /// raw/single-value reads changes the input context; callers remain
+    /// responsible for the decoder lifecycle. A successful
+    /// `SeekFrom::Current(0)` query preserves the EOF phase, while a failed
+    /// query reopens it and may require position recovery. If switching decoders
     /// after EOF `NeedOutput` without consuming or repositioning the buffer,
     /// call [`Self::clear_eof_retry`] first.
     pub fn transcode<D, M, Value>(

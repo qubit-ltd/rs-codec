@@ -38,8 +38,12 @@ use crate::Transcoder;
 /// owned by the adapter. Exact delivery may already have removed a confirmed
 /// prefix, so the recovered suffix alone does not describe progress through a
 /// caller-owned source slice. Each transcode operation returns after exactly
-/// one encoder invocation, so its progress is the explicit source-consumption
-/// commit boundary.
+/// one encoder invocation for a nonzero request (`count > 0`), so its
+/// successful progress is the explicit source-consumption commit boundary.
+/// A legal zero-count range completes as `Complete(0, 0)` after range
+/// validation, without invoking the encoder, preparing capacity, or delivering
+/// older pending output. Progress statements about an encoder invocation apply
+/// only to nonzero requests.
 ///
 /// Cancellation and pending-output recovery assume that wrapped I/O calls
 /// obey their normal return contracts. After normal returns with valid `Exact`
