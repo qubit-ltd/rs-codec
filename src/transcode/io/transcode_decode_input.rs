@@ -922,9 +922,9 @@ where
     /// if `SeekFrom::Start` names the current logical position. A `Current(0)`
     /// query that returns an error reopens the phase only after delegation
     /// returns and may require position recovery. If it unwinds, that
-    /// post-return error branch does not run. Switching to raw/single-value reads
-    /// changes the input context; callers remain responsible for the decoder
-    /// lifecycle. If switching decoders after EOF `NeedOutput` without
+    /// post-return error branch does not run. Switching to raw/single-value
+    /// reads changes the input context; callers remain responsible for the
+    /// decoder lifecycle. If switching decoders after EOF `NeedOutput` without
     /// consuming or repositioning the buffer, call [`Self::clear_eof_retry`]
     /// first.
     pub fn transcode<D, M, Value>(
