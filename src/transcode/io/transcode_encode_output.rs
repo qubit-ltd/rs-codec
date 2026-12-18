@@ -229,8 +229,7 @@ where
     ///
     /// Querying this reference performs no I/O. Units accepted by the wrapped
     /// output may be visible through it, subject to that output's own
-    /// buffering. Units known to be undelivered have not been passed to the
-    /// wrapped output. Units known to be undelivered were not accepted by the
+    /// buffering. Units known to be undelivered were not accepted by the
     /// wrapped output during the handoff in question, even if they were
     /// included in a write request. Preparing spare capacity may deliver
     /// pending units before a later encode or write is accepted, and an error
