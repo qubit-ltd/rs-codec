@@ -1913,10 +1913,7 @@ fn test_finish_to_buffer_keeps_failed_trailer_uncommitted() {
         ..FinishEncoder::default()
     };
     let mut map_error = |error: TranscodeEncodeError<PairEncodeError, u32>| {
-        assert!(matches!(
-            error.domain_ref(),
-            Some(PairEncodeError::CapacityOverflow)
-        ));
+        assert!(matches!(error.domain_ref(), Some(PairEncodeError::CapacityOverflow)));
         Error::other("trailer rejected")
     };
 
