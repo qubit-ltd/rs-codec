@@ -946,6 +946,23 @@ fn test_async_poll_transcode_zero_count_preserves_pending_output() {
 
     let waker = Waker::noop();
     let mut context = Context::from_waker(waker);
+    let error = match Pin::new(&mut output).poll_transcode(
+        &mut context,
+        &mut encoder,
+        &mut mapper,
+        &['x'],
+        2,
+        0,
+    ) {
+        Poll::Ready(Err(error)) => error,
+        other => panic!("expected out-of-range zero-count request error, got {other:?}"),
+    };
+    assert_eq!(io::ErrorKind::InvalidInput, error.kind());
+    assert_eq!(capacity_queries_after_prefill, encoder.capacity_queries.get());
+    assert_eq!(transcode_calls_after_prefill, encoder.transcode_calls);
+    assert_eq!(0, sink_control.calls());
+    assert!(sink_control.bytes.lock().unwrap().is_empty());
+
     assert!(matches!(
         Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut mapper, &['x'], 1, 0),
         Poll::Ready(Ok(progress)) if progress == TranscodeProgress::complete(0, 0),
