@@ -230,11 +230,13 @@ where
     /// Querying this reference performs no I/O. Units accepted by the wrapped
     /// output may be visible through it, subject to that output's own
     /// buffering. Units known to be undelivered have not been passed to the
-    /// wrapped output. Preparing spare capacity may deliver pending units
-    /// before a later encode or write is accepted, and an error may follow a
-    /// prefix accepted by the wrapped output. An `Indeterminate` recovery state
-    /// may retain units the wrapped output has already accepted; reconcile
-    /// external effects before replaying them.
+    /// wrapped output. Units known to be undelivered were not accepted by the
+    /// wrapped output during the handoff in question, even if they were
+    /// included in a write request. Preparing spare capacity may deliver
+    /// pending units before a later encode or write is accepted, and an error
+    /// may follow a prefix accepted by the wrapped output. An `Indeterminate`
+    /// recovery state may retain units the wrapped output has already accepted;
+    /// reconcile external effects before replaying them.
     ///
     /// # Returns
     ///
