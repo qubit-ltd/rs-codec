@@ -24,8 +24,8 @@ use qubit_codec::TranscodeEncoder;
 use qubit_codec::TranscodeFailure;
 use qubit_codec::TranscodeProgress;
 use qubit_codec::Transcoder;
-use qubit_io::AsyncOutput;
 use qubit_io::AsyncBufferedOutput;
+use qubit_io::AsyncOutput;
 use qubit_utils as utils_crate;
 use thiserror::Error as ThisError;
 
@@ -824,7 +824,10 @@ impl AsyncOutput for ScriptedExactSink {
         gate.calls += 1;
         if call == 0 {
             let written = count.min(2);
-            self.bytes.lock().expect("sink bytes lock").extend_from_slice(&input[index..index + written]);
+            self.bytes
+                .lock()
+                .expect("sink bytes lock")
+                .extend_from_slice(&input[index..index + written]);
             return Poll::Ready(Ok(written));
         }
         Poll::Ready(Err(qubit_io::TransferError::from_io(
@@ -840,7 +843,10 @@ impl AsyncOutput for ScriptedExactSink {
 
 #[test]
 fn test_async_poll_transcode_short_prefix_pending_then_exact_zero_error() {
-    let sink = ScriptedExactSink { pend_after_prefix: true, ..ScriptedExactSink::default() };
+    let sink = ScriptedExactSink {
+        pend_after_prefix: true,
+        ..ScriptedExactSink::default()
+    };
     let sink_control = sink.clone();
     let mut output = AsyncTranscodeEncodeOutput::with_capacity(sink, 4);
     let mut encoder = CountingCopyEncoder::default();
@@ -859,13 +865,13 @@ fn test_async_poll_transcode_short_prefix_pending_then_exact_zero_error() {
         Poll::Pending,
     ));
     sink_control.release();
-    let error = match Pin::new(&mut output).poll_transcode(
-        &mut context, &mut encoder, &mut mapper, &['x'], 0, 1,
-    ) {
+    let error = match Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut mapper, &['x'], 0, 1) {
         Poll::Ready(Err(error)) => error,
         other => panic!("expected exact-zero delivery error, got {other:?}"),
     };
-    let transfer = error.get_ref().and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
         .expect("structured delivery error is retained");
     assert_eq!(qubit_io::TransferProgress::Exact(0), transfer.progress());
     assert_eq!(b"ab", sink_control.bytes.lock().unwrap().as_slice());
@@ -874,7 +880,10 @@ fn test_async_poll_transcode_short_prefix_pending_then_exact_zero_error() {
         panic!("exact progress must retain a determinate pending suffix");
     };
     assert_eq!(b"cd", pending.readable());
-    assert_eq!(1, encoder.transcode_calls, "the pending current poll never invokes the encoder");
+    assert_eq!(
+        1, encoder.transcode_calls,
+        "the pending current poll never invokes the encoder"
+    );
 }
 
 #[test]
@@ -892,7 +901,9 @@ fn test_async_flush_nested_buffer_reports_each_layer_progress() {
     );
 
     let error = complete(outer.flush_async()).expect_err("downstream sink fails after its prefix");
-    let transfer = error.get_ref().and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
         .expect("outer I/O error retains structured transfer details");
     let qubit_io::TransferError::Drain { cause, progress } = transfer else {
         panic!("outer flush should retain its completed delivery layer");
@@ -909,7 +920,10 @@ fn test_async_flush_nested_buffer_reports_each_layer_progress() {
     let qubit_io::BufferedOutputRecovery::Pending(outer_pending) = outer_recovery else {
         panic!("outer layer must return a determinate recovery state");
     };
-    assert!(outer_pending.is_empty(), "outer units were all handed to the inner buffer");
+    assert!(
+        outer_pending.is_empty(),
+        "outer units were all handed to the inner buffer"
+    );
     let (sink, inner_recovery) = inner.into_parts();
     let qubit_io::BufferedOutputRecovery::Pending(inner_pending) = inner_recovery else {
         panic!("inner layer must retain its exact undelivered suffix");

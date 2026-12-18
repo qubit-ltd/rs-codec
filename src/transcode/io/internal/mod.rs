@@ -11,8 +11,8 @@ mod codec_decode_driver;
 mod encode_output_error;
 mod transcode_progress_validation;
 
-use std::io::Error;
 use std::error::Error as StdError;
+use std::io::Error;
 
 use qubit_io::SeekError;
 use qubit_io::TransferError;
@@ -50,7 +50,8 @@ pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
     }
 }
 
-/// Checks whether a transfer error or one of its sources requires position recovery.
+/// Checks whether a transfer error or one of its sources requires position
+/// recovery.
 ///
 /// # Parameters
 ///
