@@ -884,8 +884,9 @@ where
     /// contiguous output range. It does not prove conversion is complete. Use
     /// [`Self::transcode_step`] and [`Self::transcode_eof_step`] when the stop
     /// reason and required capacity must remain observable.
-    /// A successful `SeekFrom::Current(0)` position query preserves the EOF
-    /// phase: after EOF has completed, querying the position and calling this
+    /// A successful `SeekFrom::Current(0)` position query, including
+    /// [`Seek::stream_position`], preserves the EOF phase: after EOF has
+    /// completed, querying the position and calling this
     /// method again still returns zero without dispatching EOF. Call
     /// [`Self::clear_eof_retry`] to explicitly reopen that window.
     ///
@@ -917,12 +918,16 @@ where
     /// `NeedOutput`, the next batch call resumes EOF processing directly;
     /// a short return, including zero, does not mean conversion is complete.
     /// Use the step methods when the exact stop reason is needed. Explicitly
-    /// refilling new units, any seek request other than a successful
-    /// `SeekFrom::Current(0)` query reopens the phase before delegation, even
-    /// if `SeekFrom::Start` names the current logical position. A `Current(0)`
-    /// query that returns an error reopens the phase only after delegation
-    /// returns and may require position recovery. If it unwinds, that
-    /// post-return error branch does not run. Switching to raw/single-value
+    /// refilling new units reopens the phase. A successful `Current(0)`
+    /// position query, including [`Seek::stream_position`], preserves the
+    /// phase. If query delegation returns an error normally, the phase reopens
+    /// after delegation returns; if query delegation unwinds, the post-return
+    /// branch does not run, so the previous `Complete` or `RetryPending` phase
+    /// may remain. Every other positioning request reopens the phase before
+    /// delegation, including `Start` at the current logical position.
+    /// Reopening the phase does not restore the wrapped input's position;
+    /// after failure or unwind, recovery depends on the wrapped input and its
+    /// buffering state. Switching to raw/single-value
     /// reads changes the input context; callers remain responsible for the
     /// decoder lifecycle. If switching decoders after EOF `NeedOutput` without
     /// consuming or repositioning the buffer, call [`Self::clear_eof_retry`]
@@ -1090,16 +1095,19 @@ where
     /// A relative seek within the prefetched window moves the buffered cursor
     /// and can preserve unread bytes; for example, after two bytes have been
     /// prefetched, a successful `Current(1)` can leave the second byte
-    /// observable through [`BufferedInput::unread`]. A successful
-    /// `Current(0)` query preserves both the window and this adapter's EOF
-    /// phase. Every other request reopens the EOF phase before delegation,
-    /// including `Start` at the current logical position. A `Current(0)` query
-    /// that returns an error reopens the phase only after delegation returns,
-    /// so a later transcode cannot bypass a buffered-position error. If the
-    /// query unwinds, the post-return error branch does not run. Failed queries
-    /// may discard the window and invalidate the logical position, while a
-    /// successful absolute seek clears the original window. This adapter stores
-    /// no decoder-internal state.
+    /// observable through [`BufferedInput::unread`]. Successful `Current(0)`
+    /// position queries, including [`Seek::stream_position`], preserve both
+    /// the window and this adapter's EOF phase. If query delegation returns an
+    /// error normally, the phase reopens after delegation returns. If query
+    /// delegation unwinds, the post-return branch does not run, so the previous
+    /// `Complete` or `RetryPending` phase may remain. Every other positioning
+    /// request reopens the phase before delegation, including `Start` at the
+    /// current logical position. Reopening the phase does not restore the
+    /// wrapped input's position; after failure or unwind, recovery depends on
+    /// the wrapped input and its buffering state. Failed queries may discard
+    /// the window and invalidate the logical position, while a successful
+    /// absolute seek clears the original window. This adapter stores no
+    /// decoder-internal state.
     ///
     /// # Parameters
     ///
@@ -1111,14 +1119,17 @@ where
     ///
     /// # Errors
     ///
-    /// Returns seek errors from the wrapped input. A successful `Current(0)`
-    /// query preserves the window and EOF phase; every other request reopens
-    /// the EOF phase before delegation, including `Start` at the current
-    /// logical position. Failed queries reopen it after delegation returns
-    /// and may discard the window or invalidate the logical position, while a
-    /// successful absolute seek clears the original window. Reopening the EOF
-    /// phase before delegation does not guarantee
-    /// recovery of a nonempty window if the wrapped seek unwinds.
+    /// Returns seek errors from the wrapped input. Successful `Current(0)`
+    /// queries, including [`Seek::stream_position`], preserve the window and
+    /// EOF phase. A query that returns an error normally reopens the phase
+    /// after delegation returns; a query that unwinds skips that post-return
+    /// branch, so the previous `Complete` or `RetryPending` phase may remain.
+    /// Every other positioning request reopens the phase before delegation,
+    /// including `Start` at the current logical position. Reopening the phase
+    /// does not restore the wrapped input's position; after failure or unwind,
+    /// recovery depends on the wrapped input and its buffering state. Failed
+    /// queries may discard the window or invalidate the logical position,
+    /// while a successful absolute seek clears the original window.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         let is_query = matches!(position, SeekFrom::Current(0));
@@ -1348,11 +1359,16 @@ where
     /// A relative seek within the prefetched window moves the buffered cursor
     /// and can preserve unread bytes; for example, after two bytes have been
     /// prefetched, a successful `Current(1)` can leave the second byte
-    /// observable through [`BufferedInput::unread`]. A successful
-    /// `Current(0)` query preserves both the window and this adapter's EOF
-    /// phase. Every other request reopens the EOF phase before delegation,
-    /// including `Start` at the current logical position; failed queries
-    /// reopen it after delegation returns.
+    /// observable through [`BufferedInput::unread`]. Successful `Current(0)`
+    /// position queries, including [`Seek::stream_position`], preserve both
+    /// the window and this adapter's EOF phase. If query delegation returns an
+    /// error normally, the phase reopens after delegation returns. If query
+    /// delegation unwinds, the post-return branch does not run, so the previous
+    /// `Complete` or `RetryPending` phase may remain. Every other positioning
+    /// request reopens the phase before delegation, including `Start` at the
+    /// current logical position. Reopening the phase does not restore the
+    /// wrapped input's position; after failure or unwind, recovery depends on
+    /// the wrapped input and its buffering state.
     ///
     /// # Parameters
     ///
@@ -1365,12 +1381,16 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped seek errors. A successful `Current(0)` query
-    /// preserves the window and EOF phase; every other request reopens the EOF
-    /// phase before delegation, including `Start` at the current logical
-    /// position. Failed queries reopen it after delegation returns and may
-    /// discard the window or invalidate the logical position; an unwinding
-    /// query does not reach this post-return branch.
+    /// Propagates wrapped seek errors. Successful `Current(0)` position
+    /// queries, including [`Seek::stream_position`], preserve the window and
+    /// EOF phase. A query that returns an error normally reopens the phase
+    /// after delegation returns; a query that unwinds skips that post-return
+    /// branch, so the previous `Complete` or `RetryPending` phase may remain.
+    /// Every other positioning request reopens the phase before delegation,
+    /// including `Start` at the current logical position. Reopening the phase
+    /// does not restore the wrapped input's position; after failure or unwind,
+    /// recovery depends on the wrapped input and its buffering state. Failed
+    /// queries may discard the window or invalidate the logical position.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)
