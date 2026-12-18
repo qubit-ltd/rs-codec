@@ -421,7 +421,7 @@ qubit-codec = { version = "^0.18", features = ["io"] }
 qubit-io = { version = "^0.21", path = "../rs-io" }
 ```
 
-`TranscodeDecodeInput` 与 `TranscodeEncodeOutput` 对接缓冲式 `qubit-io` trait。refill 确认 EOF 后，达到 codec 最低长度的尾部先交给 `decode_eof`；只有仍不完整才进入 hook。同步 `transcode` 在仍有目标容量且继续驱动到 EOF 时会调用 `transcode_eof`；如果 unread buffer 已空，就传入空输入，让 decoder 处理内部保留状态。显式逐步驱动时，`transcode_eof_step` 只要目标容量非零，也会把空输入交给 decoder。`rs-codec-misc` 的 percent codec 会在此时把末尾 `%` 或 `%A` 解释为畸形转义：bridge 决定何时输入结束，格式 codec 决定尾部含义。
+`TranscodeDecodeInput` 与 `TranscodeEncodeOutput` 对接缓冲式 `qubit-io` trait。应用 EOF 语义时，若保留尾部达到 codec 最低长度，会先交给 `decode_eof`；只有仍不完整才进入 hook，较短尾部也可能在未调用 codec 时进入 hook。批量 `transcode` 在回填未满足请求宽度或返回零时可以对当前窗口应用 EOF 语义；若 unread buffer 已空，会传入空输入，让 decoder 处理内部保留状态。显式 `transcode_step` 则由调用方决定窗口何时结束，再显式调用 `transcode_eof_step`；非零容量的首次 EOF step 即使输入为空也会派发。三个单值 `read_decoded*` 方法在普通流式解码成功时直接返回；只有 `DecodeFailure::Incomplete` 后回填仍未达到请求宽度，才使用 EOF 语义重试。准备输入时，低于 codec 最小宽度的非空短尾可能先被消费再返回 `UnexpectedEof`。`rs-codec-misc` 的 percent codec 会用 EOF 语义把末尾 `%` 或 `%A` 解释为畸形转义：bridge 决定何时应用 EOF 语义，格式 codec 决定尾部含义。
 
 `TranscodeDecodeInput` 不保存 decoder 内部状态。它将当前输入窗口记录为 open、等待重试 EOF（EOF 返回 `NeedOutput`）或已完成（EOF 返回 `Complete`）。窗口完成后，同一窗口内的非零批量读取和显式 EOF step 都返回零进度，不会再次派发 EOF。零容量 EOF step 也返回零进度且不派发；首次非零容量 EOF step 即使尾部为空也会派发。消费单元、成功执行 decode step、补入新单元，以及除成功 `Current(0)` 查询外的所有 seek 请求都会重新打开窗口；其他请求在委派前重开，包括指向当前位置的 `Start`，以免后续 transcode 绕过 BufferedInput 的位置恢复错误。成功的 `SeekFrom::Current(0)` 查询（包括 `Seek::stream_position`）不会移动流，因此保留 EOF 阶段；`consume(0)` 也保留当前阶段。EOF 已完成后，查询位置再调用 batch `transcode` 仍返回零，不会再次派发 EOF。失败的位置查询会重新打开阶段，并可能需要恢复位置。需要重新派发时，调用 `clear_eof_retry()` 显式重开窗口。若 EOF `NeedOutput` 后放弃当前 decoder，并在未消费或重定位 buffer 的情况下切换到另一个 decoder，应调用 `clear_eof_retry()` 显式重开窗口；单独重置 decoder 不会改变输入窗口阶段。
 
