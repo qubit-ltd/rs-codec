@@ -1940,6 +1940,41 @@ fn test_finish_to_buffer_keeps_failed_trailer_uncommitted() {
 }
 
 #[test]
+fn test_finish_to_buffer_rejects_pending_bound_overflow() {
+    let mut output = TranscodeEncodeOutput::with_capacity(NoIoUnitOutput, 1);
+    let mut transcode_encoder = FinishEncoder::default();
+    let mut map_error: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
+
+    let progress = output
+        .transcode(&mut transcode_encoder, &mut map_error, &[0x1234], 0, 1)
+        .expect("input should fill the output buffer");
+    assert_eq!(progress, 1);
+    assert_eq!(output.spare_capacity(), 0);
+
+    let mut finish_encoder = HugeBoundEncoder {
+        phase: HugeBoundPhase::Finish,
+    };
+    let error = output
+        .finish_to_buffer(&mut finish_encoder, &mut |_| {
+            panic!("capacity overflow must bypass the mapper")
+        })
+        .expect_err("pending length plus finish bound must reject overflow");
+    assert_eq!(ErrorKind::InvalidData, error.kind());
+    assert!(matches!(
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<CapacityError>()),
+        Some(CapacityError::OutputLengthOverflow)
+    ));
+
+    let (_, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("overflow must retain pending output without I/O");
+    };
+    assert_eq!(&[0x1234], pending.readable());
+}
+
+#[test]
 fn test_buffered_encode_output_finish_to_buffer_full_pending_defers_delivery() {
     let output = UnitOutput {
         fail_write: true,
