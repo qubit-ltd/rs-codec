@@ -5564,6 +5564,25 @@ fn test_buffered_decode_input_read_decoded_propagates_initial_refill_error() {
 }
 
 #[test]
+fn test_buffered_decode_input_read_decoded_preserves_prefix_on_initial_refill_error() {
+    let input = ChunkedInput::failing_after(vec![vec![0x0001]], 1);
+    let mut input = TranscodeDecodeInput::with_capacity(input, 2);
+    let mut codec = FixedPairCodec;
+    let mut mapper_calls = 0;
+
+    let error = input
+        .read_decoded_with(&mut codec, |_| {
+            mapper_calls += 1;
+            Error::other("unexpected mapper call")
+        })
+        .expect_err("initial refill errors should preserve any buffered prefix");
+
+    assert_eq!(ErrorKind::BrokenPipe, error.kind());
+    assert_eq!(0, mapper_calls);
+    assert_eq!(&[0x0001], input.unread());
+}
+
+#[test]
 fn test_buffered_decode_input_read_decoded_propagates_codec_required_refill_error() {
     let mut input = TranscodeDecodeInput::with_capacity(ErrorAfterTwoUnitInput::default(), 4);
     let mut codec = GrowingPairReadCodec::default();
