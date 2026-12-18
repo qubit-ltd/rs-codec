@@ -8,3 +8,4 @@ fuzz_max_len = 4096
 coverage_cfg_clippy = false
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
+matrix_clippy_with_full_clippy = true
