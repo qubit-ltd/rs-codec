@@ -309,7 +309,7 @@ where
 
     /// Consumes this adapter without flushing the wrapped output.
     ///
-    /// This method does not call [`Self::flush`] and performs no I/O. For
+    /// This method does not call [`Self::flush`] and performs no I/O.
     /// A retained suffix is known undelivered and may be retried only when the
     /// recovery state is `Pending` and delivery is determinate at the relevant
     /// layer. `Indeterminate` may coexist with a normal return or top-level
@@ -326,10 +326,10 @@ where
     ///
     /// # Returns
     ///
-    /// The wrapped output and this adapter layer's pending or indeterminate
-    /// units. Any units already accepted by a buffered wrapped output are
-    /// owned by that downstream layer and are not included in this recovery
-    /// buffer.
+    /// The wrapped output and this layer's pending or indeterminate recovery
+    /// units.
+    ///
+    /// Units whose transfer to the wrapped output this layer has confirmed and removed are excluded from the recovery buffer. An `Indeterminate` buffer may overlap with units already accepted downstream but not confirmed by this layer.
     #[must_use = "the returned output and recovery status must be handled"]
     #[inline]
     pub fn into_parts(self) -> (O, BufferedOutputRecovery<O::Item>) {
