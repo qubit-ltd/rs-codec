@@ -3933,6 +3933,28 @@ fn test_buffered_decode_input_transcode_step_reports_progress_and_eof() {
 }
 
 #[test]
+fn test_step_temporary_zero_keeps_batch_window_open() {
+    let source = CountedChunkedByteInput {
+        events: VecDeque::from([None, Some(vec![7_u8])]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut output = [u32::MAX; 2];
+
+    assert_eq!(None, input.transcode_step(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(1, input.inner().calls);
+    assert_eq!([u32::MAX; 2], output);
+    assert_eq!(0, decoder.eof_calls);
+
+    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+    assert_eq!(3, input.inner().calls);
+    assert_eq!([7, 8], output);
+    assert_eq!(1, decoder.eof_calls);
+}
+
+#[test]
 fn test_buffered_decode_input_transcode_eof_step_consumes_buffered_tail() {
     let mut input = TranscodeDecodeInput::with_capacity(ChunkedInput::new(vec![vec![0x1234]]), 1);
     assert!(input.fill_until(1).expect("buffer the EOF tail"));
