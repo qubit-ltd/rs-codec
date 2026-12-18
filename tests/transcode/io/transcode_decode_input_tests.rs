@@ -848,6 +848,7 @@ struct EmptyEofDecoder {
     retained: Option<u8>,
     eof_calls: usize,
     emitted: bool,
+    empty_value: Option<u8>,
 }
 
 impl Transcoder for EmptyEofDecoder {
@@ -894,7 +895,8 @@ impl Transcoder for EmptyEofDecoder {
         if output.len() - output_index < 2 {
             return Ok(TranscodeProgress::need_output(crate::nonzero(2), 0, 0));
         }
-        let value = self.retained.take().map_or(42, u32::from);
+        let value = self.retained.take().or(self.empty_value).unwrap_or(42);
+        let value = u32::from(value);
         output[output_index] = value;
         output[output_index + 1] = value + 1;
         self.emitted = true;
@@ -2213,6 +2215,17 @@ fn interrupted_transfer_with_chain(node_count: usize) -> qubit_io::TransferError
     )
 }
 
+fn broken_pipe_transfer_with_chain(node_count: usize) -> qubit_io::TransferError {
+    let mut source: Option<Box<dyn StdError + Send + Sync>> = None;
+    for _ in 0..node_count {
+        source = Some(Box::new(ChainSource(source)));
+    }
+    qubit_io::TransferError::from_io(
+        Error::new(ErrorKind::BrokenPipe, source.expect("chain has at least one node")),
+        qubit_io::TransferProgress::Exact(0),
+    )
+}
+
 #[test]
 fn test_std_read_bounds_cyclic_interrupted_source_chain() {
     let source_calls = Arc::new(AtomicUsize::new(0));
@@ -2280,6 +2293,56 @@ fn test_std_read_retries_exact_scan_boundary_and_rejects_one_more_node() {
             ));
             assert_eq!(1, input.into_parts().0.calls);
         }
+    }
+}
+
+#[test]
+fn test_std_read_preserves_or_reopens_complete_eof_at_source_scan_boundary() {
+    for (node_count, expected_reads, expected_eof_calls) in [(64, 2, 1), (65, 3, 2)] {
+        let source = ScriptedReadInput {
+            events: VecDeque::from([
+                ScriptedReadEvent::Eof,
+                ScriptedReadEvent::TransferFailure(broken_pipe_transfer_with_chain(node_count)),
+                ScriptedReadEvent::Eof,
+            ]),
+            calls: 0,
+        };
+        let mut input = TranscodeDecodeInput::with_capacity(source, 2);
+        let mut decoder = EmptyEofDecoder {
+            empty_value: Some(64),
+            ..EmptyEofDecoder::default()
+        };
+        let mut mapper = map_error;
+        let mut output = [0_u32; 2];
+
+        assert_eq!(
+            2,
+            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+        );
+        assert_eq!([64, 65], output);
+        assert_eq!(1, input.inner().calls);
+        assert_eq!(1, decoder.eof_calls);
+
+        let mut target = [0xA5; 1];
+        let error = Read::read(&mut input, &mut target).expect_err("the scripted source failure must be returned");
+        assert_eq!(ErrorKind::BrokenPipe, error.kind());
+        assert_eq!([0xA5], target);
+        let transfer = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+            .expect("original structured transfer error should remain directly available");
+        assert!(matches!(
+            transfer,
+            qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+                if cause.kind() == ErrorKind::BrokenPipe
+        ));
+        assert_eq!(
+            0,
+            input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+        );
+        assert_eq!([64, 65], output);
+        assert_eq!(expected_reads, input.inner().calls, "source chain length {node_count}");
+        assert_eq!(expected_eof_calls, decoder.eof_calls);
     }
 }
 
