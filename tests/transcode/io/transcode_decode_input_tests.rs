@@ -5573,6 +5573,7 @@ fn test_buffered_decode_input_read_decoded_propagates_codec_required_refill_erro
         .expect_err("refill errors required by an incomplete decode should propagate");
 
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
+    assert_eq!(&[0x0001, 0x0002], input.unread());
 }
 
 #[test]
@@ -5586,6 +5587,7 @@ fn test_buffered_decode_input_read_decoded_propagates_incomplete_refill_error() 
         .expect_err("refill errors after an incomplete decode should propagate");
 
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
+    assert_eq!(&[0x0001, 0x0002], input.unread());
 }
 
 #[test]
