@@ -57,7 +57,9 @@ use crate::codec::assert_unit_bounds;
 /// output-capacity boundary at the current buffer tail, or completed EOF for
 /// that window. An empty tail is dispatched on the first EOF step, while a
 /// later `Complete` is deduplicated until the window changes or the phase is
-/// explicitly cleared. If a caller switches decoders after EOF
+/// explicitly cleared. Ordinary zero reads do not dispatch EOF in the step API;
+/// the batch API and single-value codec helpers use their documented window-end
+/// policies. If a caller switches decoders after EOF
 /// [`TranscodeStatus::NeedOutput`] without consuming or repositioning the
 /// buffer, it must call [`Self::clear_eof_retry`] first.
 ///
@@ -253,11 +255,11 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `true` when at least `count` units are buffered; `false` if EOF
-    /// or a zero read prevents reaching that count during this attempt.
+    /// Returns `true` when at least `count` units are buffered; `false` when
+    /// this attempt cannot reach that count because refill returned zero. A
+    /// zero read can be temporary and does not by itself establish EOF.
     /// Buffered units, including a short unread tail, remain available in
-    /// either case. A zero read can indicate temporary unavailability, so
-    /// `false` does not by itself establish EOF. The wrapped input is probed
+    /// either case. The wrapped input is probed
     /// only when `count` exceeds the current unread length.
     ///
     /// # Errors
@@ -302,8 +304,13 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `Some` validated progress after a decode step, or `None` at EOF
-    /// with no buffered units. A zero count returns `Some` zero progress.
+    /// Returns `Some` validated progress after a decode step, or `None` when
+    /// the window is empty and this call's refill returns zero. That `None`
+    /// does not dispatch EOF; callers may probe again and explicitly call
+    /// [`Self::transcode_eof_step`] after confirming the window ended. A valid
+    /// zero-capacity request returns `Some` progress with
+    /// `TranscodeStatus::Complete` and zero read and written counts without
+    /// calling the decoder.
     ///
     /// # Errors
     ///
@@ -521,7 +528,9 @@ where
     ///
     /// # Returns
     ///
-    /// The number of units copied into `output`.
+    /// The number of units copied into `output`. A zero count returns zero
+    /// without reading; for a nonzero count, zero means this read got no units
+    /// and does not by itself establish EOF.
     ///
     /// # Errors
     ///
@@ -575,7 +584,11 @@ where
     ///
     /// # Returns
     ///
-    /// Returns one decoded codec value.
+    /// Returns one decoded codec value. This single-value path treats a zero
+    /// refill as the end of its current input window and may retry with EOF
+    /// semantics. Call it only when that window is known to have ended; a
+    /// temporary zero read can otherwise consume a short tail and report
+    /// `UnexpectedEof`.
     ///
     /// # Errors
     ///
@@ -638,7 +651,11 @@ where
     ///
     /// # Returns
     ///
-    /// Returns reset output, the main decoded value, and finish output.
+    /// Returns reset output, the main decoded value, and finish output. This
+    /// single-value path treats a zero refill as the end of its current input
+    /// window and may retry with EOF semantics. Call it only when that window
+    /// is known to have ended; a temporary zero read can otherwise consume a
+    /// short tail and report `UnexpectedEof`.
     ///
     /// # Errors
     ///
@@ -711,7 +728,10 @@ where
     /// # Returns
     ///
     /// Returns the main decoded value and the initialized lengths of both
-    /// lifecycle output buffers.
+    /// lifecycle output buffers. This single-value path treats a zero refill
+    /// as the end of its current input window and may retry with EOF semantics.
+    /// Call it only when that window is known to have ended; a temporary zero
+    /// read can otherwise consume a short tail and report `UnexpectedEof`.
     ///
     /// # Errors
     ///
@@ -887,13 +907,14 @@ where
     /// `NeedOutput`, the next batch call resumes EOF processing directly;
     /// a short return, including zero, does not mean conversion is complete.
     /// Use the step methods when the exact stop reason is needed. Explicitly
-    /// refilling new units, a seek that moves the position, or switching to
-    /// raw/single-value reads changes the input context; callers remain
-    /// responsible for the decoder lifecycle. A successful
-    /// `SeekFrom::Current(0)` query preserves the EOF phase, while a failed
-    /// query reopens it and may require position recovery. If switching
-    /// decoders after EOF `NeedOutput` without consuming or repositioning the
-    /// buffer, call [`Self::clear_eof_retry`] first.
+    /// refilling new units, any seek request other than a successful
+    /// `SeekFrom::Current(0)` query reopens the phase before delegation, even
+    /// if `SeekFrom::Start` names the current logical position. A failed query
+    /// may require position recovery. Switching to raw/single-value reads
+    /// changes the input context; callers remain responsible for the decoder
+    /// lifecycle. If switching decoders after EOF `NeedOutput` without
+    /// consuming or repositioning the buffer, call [`Self::clear_eof_retry`]
+    /// first.
     pub fn transcode<D, M, Value>(
         &mut self,
         decoder: &mut D,
@@ -1057,11 +1078,12 @@ where
     /// A relative seek within the prefetched window moves the buffered cursor
     /// and can preserve unread bytes; for example, after two bytes have been
     /// prefetched, a successful `Current(1)` can leave the second byte
-    /// observable through [`BufferedInput::unread`]. A successful `Current(0)`
-    /// query preserves both the window and this adapter's EOF phase. Other
-    /// seeks reopen the EOF phase before delegation, and failed queries reopen
-    /// it after delegation returns, so a later transcode cannot bypass a
-    /// buffered-position error. Failed queries may discard the window and
+    /// observable through [`BufferedInput::unread`]. A successful
+    /// `Current(0)` query preserves both the window and this adapter's EOF
+    /// phase. Every other request reopens the EOF phase before delegation,
+    /// including `Start` at the current logical position. A failed query
+    /// reopens it after delegation returns, so a later transcode cannot bypass
+    /// a buffered-position error. Failed queries may discard the window and
     /// invalidate the logical position, while a successful absolute seek
     /// clears the original window. This adapter stores no decoder-internal
     /// state.
@@ -1077,11 +1099,12 @@ where
     /// # Errors
     ///
     /// Returns seek errors from the wrapped input. A successful `Current(0)`
-    /// query preserves the window and EOF phase; other seeks reopen the EOF
-    /// phase before delegation, and failed queries reopen it after delegation
-    /// returns. A failed query may discard the window and invalidate the
-    /// logical position, while a successful absolute seek clears the original
-    /// window. Reopening the EOF phase before delegation does not guarantee
+    /// query preserves the window and EOF phase; every other request reopens
+    /// the EOF phase before delegation, including `Start` at the current
+    /// logical position. Failed queries reopen it after delegation returns
+    /// and may discard the window or invalidate the logical position, while a
+    /// successful absolute seek clears the original window. Reopening the EOF
+    /// phase before delegation does not guarantee
     /// recovery of a nonempty window if the wrapped seek unwinds.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
@@ -1198,8 +1221,9 @@ where
     ///
     /// # Returns
     ///
-    /// Returns `true` if unread input is available after refill, or `false` at
-    /// EOF.
+    /// Returns `true` if unread input is available after refill, or `false`
+    /// when this refill gets no input. A zero read may be temporary and does
+    /// not by itself establish EOF.
     ///
     /// # Errors
     ///
@@ -1252,8 +1276,10 @@ where
     ///
     /// # Returns
     ///
-    /// Returns the number of bytes read; zero indicates EOF or an empty
-    /// destination.
+    /// Returns the number of bytes read. For a nonempty destination, zero
+    /// means this call got no data; it does not distinguish temporary
+    /// unavailability from EOF. An empty destination also returns zero without
+    /// reading the input.
     ///
     /// # Errors
     ///
@@ -1307,10 +1333,11 @@ where
     /// A relative seek within the prefetched window moves the buffered cursor
     /// and can preserve unread bytes; for example, after two bytes have been
     /// prefetched, a successful `Current(1)` can leave the second byte
-    /// observable through [`BufferedInput::unread`]. A successful `Current(0)`
-    /// query preserves both the window and this adapter's EOF phase. Other
-    /// seeks reopen the EOF phase before delegation, and failed queries reopen
-    /// it after delegation returns.
+    /// observable through [`BufferedInput::unread`]. A successful
+    /// `Current(0)` query preserves both the window and this adapter's EOF
+    /// phase. Every other request reopens the EOF phase before delegation,
+    /// including `Start` at the current logical position; failed queries
+    /// reopen it after delegation returns.
     ///
     /// # Parameters
     ///
@@ -1324,10 +1351,10 @@ where
     /// # Errors
     ///
     /// Propagates wrapped seek errors. A successful `Current(0)` query
-    /// preserves the window and EOF phase; other seeks reopen the EOF phase
-    /// before delegation, and failed queries reopen it after delegation
-    /// returns. A failed query may discard the window and invalidate the
-    /// logical position.
+    /// preserves the window and EOF phase; every other request reopens the EOF
+    /// phase before delegation, including `Start` at the current logical
+    /// position. Failed queries reopen it after delegation returns and may
+    /// discard the window or invalidate the logical position.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)

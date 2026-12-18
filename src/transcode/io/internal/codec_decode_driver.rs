@@ -60,7 +60,11 @@ where
     /// The driver fills the shared buffer until the codec minimum is
     /// available and retries after an incomplete report. It invokes
     /// `Codec::decode_eof` only after an incomplete streaming decode and a
-    /// refill that confirms EOF.
+    /// refill that returns zero. Since zero can be temporary, callers must
+    /// use this one-value API only when the current input window is known to
+    /// have ended. If the available short tail is below the codec minimum,
+    /// `prepare_buffered_window` consumes it before returning
+    /// `UnexpectedEof`.
     ///
     /// # Type Parameters
     ///
@@ -214,7 +218,8 @@ where
     /// # Returns
     ///
     /// Returns the number of leading unread units the codec may read, or
-    /// `None` when the input is empty at EOF.
+    /// `None` when the input is empty and refill returns zero; the zero may
+    /// be temporary and does not independently confirm EOF.
     ///
     /// # Errors
     ///

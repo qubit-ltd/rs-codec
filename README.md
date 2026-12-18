@@ -228,9 +228,11 @@ must cover every reachable transient state; owned adapters may allocate while
 streaming APIs use caller-provided buffers. Registry lookup is by validated ID
 and execution checks the erased input type before invoking user code.
 
-When a synchronous input bridge is driven through EOF with output capacity
-remaining, it dispatches `transcode_eof` even if no unread input remains. Async
-callers dispatch the same EOF event with `transcode_eof_step` after `EndOfInput`.
+For synchronous input, a zero read from `transcode_step` does not dispatch EOF;
+probe again as needed and explicitly call `transcode_eof_step` after confirming
+the window ended. The batch `transcode` method settles its current window on a
+zero read or an unsatisfied `NeedInput` refill and may dispatch EOF. Async callers
+dispatch EOF with `transcode_eof_step` after `EndOfInput`.
 
 ## Learn more
 
