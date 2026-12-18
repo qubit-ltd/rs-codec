@@ -1028,11 +1028,18 @@ impl<I> TranscodeDecodeInput<I>
 where
     I: SeekableByteInput,
 {
-    /// Seeks the wrapped byte input. The wrapped input may discard buffered
-    /// bytes even when the seek fails. A successful `Current(0)` query
-    /// preserves the EOF phase because it does not move the stream; all other
-    /// seeks and failed queries reopen it so a later transcode cannot bypass a
-    /// buffered-position error. This adapter stores no decoder-internal state.
+    /// Seeks the wrapped byte input and returns its logical byte position.
+    /// A relative seek within the prefetched window moves the buffered cursor
+    /// and can preserve unread bytes; for example, after two bytes have been
+    /// prefetched, a successful `Current(1)` can leave the second byte
+    /// observable through [`BufferedInput::unread`]. A successful `Current(0)`
+    /// query preserves both the window and this adapter's EOF phase. Other
+    /// seeks reopen the EOF phase before delegation, and failed queries reopen
+    /// it after delegation returns, so a later transcode cannot bypass a
+    /// buffered-position error. Failed queries may discard the window and
+    /// invalidate the logical position, while a successful absolute seek
+    /// clears the original window. This adapter stores no decoder-internal
+    /// state.
     ///
     /// # Parameters
     ///
@@ -1040,16 +1047,17 @@ where
     ///
     /// # Returns
     ///
-    /// The new stream position reported by the wrapped input.
+    /// The new logical byte position reported by the wrapped input.
     ///
     /// # Errors
     ///
     /// Returns seek errors from the wrapped input. A successful `Current(0)`
-    /// query preserves the EOF phase; other seeks reopen it before delegation,
-    /// and failed queries reopen it after delegation. This only invalidates
-    /// this adapter's EOF phase before the buffered input handles the seek; it
-    /// does not guarantee recovery of a nonempty window if the wrapped seek
-    /// unwinds.
+    /// query preserves the window and EOF phase; other seeks reopen the EOF
+    /// phase before delegation, and failed queries reopen it after delegation
+    /// returns. A failed query may discard the window and invalidate the
+    /// logical position, while a successful absolute seek clears the original
+    /// window. Reopening the EOF phase before delegation does not guarantee
+    /// recovery of a nonempty window if the wrapped seek unwinds.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         let is_query = matches!(position, SeekFrom::Current(0));
@@ -1267,7 +1275,14 @@ impl<I> Seek for TranscodeDecodeInput<I>
 where
     I: SeekableByteInput,
 {
-    /// Seeks the wrapped byte input and discards buffered bytes after success.
+    /// Seeks the wrapped byte input and returns its logical byte position.
+    /// A relative seek within the prefetched window moves the buffered cursor
+    /// and can preserve unread bytes; for example, after two bytes have been
+    /// prefetched, a successful `Current(1)` can leave the second byte
+    /// observable through [`BufferedInput::unread`]. A successful `Current(0)`
+    /// query preserves both the window and this adapter's EOF phase. Other
+    /// seeks reopen the EOF phase before delegation, and failed queries reopen
+    /// it after delegation returns.
     ///
     /// # Parameters
     ///
@@ -1275,14 +1290,16 @@ where
     ///
     /// # Returns
     ///
-    /// Returns the new byte offset after clearing buffered data.
+    /// Returns the new logical byte position. A successful absolute seek
+    /// clears the original window.
     ///
     /// # Errors
     ///
     /// Propagates wrapped seek errors. A successful `Current(0)` query
-    /// preserves the EOF phase; other seeks and failed queries reopen it. A
-    /// failed seek may invalidate the wrapped buffer's position and discard
-    /// its unread window.
+    /// preserves the window and EOF phase; other seeks reopen the EOF phase
+    /// before delegation, and failed queries reopen it after delegation
+    /// returns. A failed query may discard the window and invalidate the
+    /// logical position.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)
