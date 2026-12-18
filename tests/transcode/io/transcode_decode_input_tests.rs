@@ -5083,9 +5083,10 @@ fn test_buffered_decode_input_seek_adjusts_for_scratch_unread() {
     let position =
         Seek::seek(&mut input, SeekFrom::Current(0)).expect("relative seek should account for scratch unread bytes");
     assert_eq!(2, position);
+    assert_eq!(&[3], input.unread());
 
     let mut next = [0_u8; 1];
-    let read = Read::read(&mut input, &mut next).expect("seek should clear scratch and reposition the inner input");
+    let read = Read::read(&mut input, &mut next).expect("read should return the preserved scratch unread byte");
     assert_eq!(1, read);
     assert_eq!([3], next);
 }
