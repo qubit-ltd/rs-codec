@@ -433,14 +433,18 @@ where
     /// Polls one cancellation-safe encoder operation.
     ///
     /// The adapter first validates the input range. A valid zero-count range
-    /// completes as `Complete(0, 0)` without calling the encoder, preparing
-    /// capacity, or delivering old output. With nonzero input, capacity
+    /// completes as `Complete(0, 0)` without querying encoder capacity,
+    /// preparing capacity, delivering old output, or calling the encoder. For
+    /// example, with input `['x']`, `(input_index, count) == (1, 0)` is valid
+    /// and completes, while `(2, 0)` is invalid and returns `InvalidInput`.
+    /// With nonzero input, capacity
     /// planning, allocation, or delivery of older output may fail or return
     /// `Pending` before the encoder
     /// runs. One outer poll can perform multiple ready underlying writes while
     /// delivering old output; delivery statistics accumulate confirmed units
-    /// across those writes. Once the encoder runs, produced units are committed
-    /// and the poll returns without another poll; its [`TranscodeProgress`]
+    /// across those writes. Once the encoder runs, its progress is validated
+    /// before produced units are committed, and the poll returns without
+    /// another poll; its [`TranscodeProgress`]
     /// describes that single encoding call. Advance a larger source range by
     /// [`TranscodeProgress::read`] and call again. For example, one poll can
     /// deliver
@@ -469,9 +473,12 @@ where
     /// # Returns
     ///
     /// Returns `Pending` while making output space without consuming input, or
-    /// `Ready` with one validated encoder progress report or an error. A valid
-    /// zero-count range returns `Complete(0, 0)` after range validation. For
-    /// nonzero input, successful progress describes exactly one encoder call;
+    /// `Ready` with one validated encoder progress report or an error. Range
+    /// validation comes first: with input `['x']`, `(1, 0)` is valid and
+    /// returns `Complete(0, 0)` without querying capacity, preparing, handing
+    /// off old output, or encoding, while `(2, 0)` returns `InvalidInput`.
+    /// For nonzero input, each successful call invokes the encoder exactly
+    /// once;
     /// advance a larger range by `read()` and call again. Preflight or
     /// old-output delivery can happen before encoding. A single
     /// poll may accumulate confirmed delivery over multiple underlying writes.
@@ -577,10 +584,12 @@ where
     /// delivered; the encoder is not called until that delivery completes, and
     /// the returned progress describes only the single encoder invocation.
     /// Range validation precedes all work; a valid zero-count range, including
-    /// one at the input end, completes with `Complete(0, 0)` without calling
-    /// the encoder, preparing capacity, or delivering older output. For
-    /// nonzero input, one successful call corresponds to one encoder
-    /// invocation.
+    /// one at the input end, completes with `Complete(0, 0)` without querying
+    /// or preparing capacity, delivering older output, or calling the encoder.
+    /// With input `['x']`, `(1, 0)` is valid and completes, while `(2, 0)`
+    /// returns `InvalidInput`. For nonzero input, each successful call
+    /// corresponds to exactly one encoder invocation; advance a larger range
+    /// by `read()` and call again.
     ///
     /// # Type Parameters
     ///
@@ -600,10 +609,12 @@ where
     /// # Returns
     ///
     /// One validated progress report describing committed source consumption.
-    /// For nonzero input, successful progress describes exactly one encoder
-    /// invocation; advance a larger source range by `read()` and call again.
-    /// A zero-count call returns `Complete(0, 0)` without encoding or
-    /// preflight.
+    /// Range validation happens first. For input `['x']`, `(1, 0)` is valid
+    /// and returns `Complete(0, 0)` without querying or preparing capacity,
+    /// delivering pending output, or encoding; `(2, 0)` returns
+    /// `InvalidInput`. For nonzero input, each successful call invokes the
+    /// encoder exactly once; advance a larger source range by `read()` and
+    /// call again.
     ///
     /// # Errors
     ///
