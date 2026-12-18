@@ -267,12 +267,30 @@ fn test_eof_retry_state_consume_zero_preserves_and_positive_clears() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
-    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
-
+    let reads_before = input.inner().position();
     input.consume(0);
-    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
+    let mut mapper = map_error;
+    let mut output = [99_u32; 4];
+    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap());
+    assert_eq!([99, 7, 8, 99], output);
+    assert_eq!(decoder.calls, ["ordinary", "eof", "eof"]);
+    assert_eq!(reads_before, input.inner().position());
+
+    let source = CountedChunkedByteInput {
+        events: VecDeque::from([Some(vec![7]), None, Some(vec![8])]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 2);
+    let mut decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut decoder);
+    let reads_before = input.inner().calls;
     input.consume(1);
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
+    decoder.reset(&mut [], 0).expect("reset decoder after consuming buffered tail");
+    let mut output = [99_u32; 4];
+    assert_eq!(1, input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap());
+    assert_eq!([99, 8, 99, 99], output);
+    assert_eq!(decoder.calls, ["ordinary", "eof"]);
+    assert_eq!(reads_before + 2, input.inner().calls);
 }
 
 #[test]
@@ -287,7 +305,13 @@ fn test_eof_retry_state_transcode_step_clears_boundary() {
         .transcode_step(&mut decoder, &mut mapper, &mut [0_u32; 1], 0, 1)
         .expect("ordinary step should succeed");
     assert_eq!(Some(TranscodeProgress::need_input(crate::nonzero(2), 0, 0)), progress);
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
+    let mut output = [99_u32; 2];
+    assert_eq!(
+        2,
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
+    );
+    assert_eq!([7, 8], output);
+    assert_eq!(decoder.calls, ["ordinary", "ordinary", "eof"]);
 }
 
 #[derive(Debug, Default)]
@@ -341,7 +365,6 @@ fn test_eof_retry_state_eof_error_clears_boundary() {
         .transcode_eof_step(&mut FailingEofDecoder, &mut map_error, &mut [0_u32; 1], 0, 1)
         .expect_err("configured EOF decoder should fail");
     assert_eq!(ErrorKind::InvalidData, error.kind());
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
 }
 
 #[test]
@@ -369,9 +392,7 @@ fn test_eof_tail_successful_seek_starts_new_window() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
-    assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     assert_eq!(input.seek(SeekFrom::Start(0)).unwrap(), 0);
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
     decoder.reset(&mut [], 0).expect("reset decoder for new window");
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
@@ -391,7 +412,6 @@ fn test_eof_tail_failed_seek_requires_position_recovery() {
         ErrorKind::BrokenPipe,
         input.seek(SeekFrom::Start(0)).unwrap_err().kind()
     );
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
     assert!(input.unread().is_empty());
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
@@ -448,7 +468,6 @@ fn test_eof_tail_raw_mode_switch_leaves_batch_context() {
     let mut raw = [0_u8; 1];
     assert_eq!(Read::read(&mut input, &mut raw).unwrap(), 1);
     assert_eq!(raw, [7]);
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
     decoder.reset(&mut [], 0).expect("reset decoder for new mode");
     let mut mapper = map_error;
     let mut output = [99_u32; 4];
@@ -1637,6 +1656,36 @@ impl Input for FailingInput {
 #[derive(Debug)]
 struct FailingSeekInput;
 
+#[derive(Debug)]
+struct CountedSeekInput {
+    inner: Cursor<Vec<u8>>,
+    reads: usize,
+}
+
+impl Input for CountedSeekInput {
+    type Item = u8;
+
+    unsafe fn read_unchecked(
+        &mut self,
+        output: &mut [u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.reads += 1;
+        Read::read(&mut self.inner, &mut output[index..index + count]).map_err(super::internal::transfer_error)
+    }
+}
+
+impl io_crate::Seekable for CountedSeekInput {
+    type Unit = u8;
+
+    fn seek_to(&mut self, position: SeekFrom) -> std::result::Result<u64, qubit_io::SeekError> {
+        Seek::seek(&mut self.inner, position).map_err(|error| {
+            qubit_io::SeekError::primary(error, None, None)
+        })
+    }
+}
+
 impl Input for FailingSeekInput {
     type Item = u8;
 
@@ -1695,6 +1744,34 @@ impl Input for ChunkedByteInput {
         };
         let copied = count.min(chunk.len());
         output[index..index + copied].copy_from_slice(&chunk[..copied]);
+        Ok(copied)
+    }
+}
+
+#[derive(Debug)]
+struct CountedChunkedByteInput {
+    events: VecDeque<Option<Vec<u8>>>,
+    calls: usize,
+}
+
+impl Input for CountedChunkedByteInput {
+    type Item = u8;
+
+    unsafe fn read_unchecked(
+        &mut self,
+        output: &mut [u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.calls += 1;
+        let Some(Some(chunk)) = self.events.pop_front() else {
+            return Ok(0);
+        };
+        let copied = count.min(chunk.len());
+        output[index..index + copied].copy_from_slice(&chunk[..copied]);
+        if copied < chunk.len() {
+            self.events.push_front(Some(chunk[copied..].to_vec()));
+        }
         Ok(copied)
     }
 }
@@ -2021,7 +2098,7 @@ impl Input for ScriptedReadInput {
                 );
                 let recovery = qubit_io::TransferError::recovery_required(Arc::new(first));
                 Err(qubit_io::TransferError::from_io(
-                    Error::new(ErrorKind::InvalidData, recovery),
+                    Error::new(ErrorKind::Interrupted, recovery),
                     qubit_io::TransferProgress::Exact(0),
                 ))
             }
@@ -2184,6 +2261,35 @@ fn test_std_read_retries_direct_zero_progress_interruption() {
 }
 
 #[test]
+fn test_std_read_does_not_retry_nested_recovery_interruption() {
+    let source = ScriptedReadInput {
+        events: VecDeque::from([ScriptedReadEvent::NestedRecoveryRequired]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut target = [0xA5; 1];
+
+    let error = Read::read(&mut input, &mut target).expect_err("recovery interruption must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!([0xA5], target);
+    let outer = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("outer I/O error should preserve the transfer error");
+    assert!(matches!(
+        outer,
+        qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+            if cause.kind() == ErrorKind::Interrupted
+                && cause.get_ref().is_some_and(|inner| {
+                    inner.downcast_ref::<qubit_io::TransferError>().is_some_and(|nested| {
+                        matches!(nested, qubit_io::TransferError::RecoveryRequired { .. })
+                    })
+                })
+    ));
+    assert_eq!(1, input.into_parts().0.calls);
+}
+
+#[test]
 fn test_std_read_maps_wrapped_zero_progress_interruption_to_other() {
     let source = ScriptedReadInput {
         events: VecDeque::from([ScriptedReadEvent::WrappedFailure]),
@@ -2231,18 +2337,69 @@ fn test_raw_read_unknown_position_reopens_completed_eof_phase() {
         2,
         input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
     );
-    assert!(format!("{input:?}").contains("eof_phase: Complete"));
     let mut raw = [0_u8; 1];
     // SAFETY: The one-byte output slice is a valid destination range.
     let error = unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("unknown-position read should fail");
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
 
     let error = input
         .transcode(&mut decoder, &mut mapper, &mut output, 0, 2)
         .expect_err("unknown position must trigger the buffered input recovery check");
     assert_eq!(ErrorKind::InvalidData, error.kind());
     assert_eq!(1, decoder.eof_calls);
+}
+
+#[test]
+fn test_stream_position_preserves_completed_eof_window() {
+    let source = CountedSeekInput { inner: Cursor::new(vec![]), reads: 0 };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut output = [0xAAAA; 2];
+
+    assert!(!input.fill_until(1).unwrap());
+    assert_eq!(2, input.transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap().written());
+    let before_reads = input.inner().reads;
+    let before_eof_calls = decoder.eof_calls;
+    let before_output = output;
+    assert_eq!(0, Seek::stream_position(&mut input).unwrap());
+    assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap());
+
+    assert_eq!(before_output, output);
+    assert_eq!(before_eof_calls, decoder.eof_calls);
+    assert_eq!(before_reads, input.inner().reads);
+}
+
+#[test]
+fn test_stream_position_preserves_pending_eof_retry() {
+    let source = CountedSeekInput { inner: Cursor::new(vec![7]), reads: 0 };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 1);
+    let mut decoder = EmptyEofDecoder::default();
+    let mut mapper = map_error;
+    let mut short_output = [0xAAAA; 1];
+
+    assert!(input.fill_until(1).unwrap());
+    assert_eq!(
+        0,
+        input
+            .transcode_step(&mut decoder, &mut mapper, &mut short_output, 0, 1)
+            .unwrap()
+            .expect("buffered byte should produce a decode step")
+            .written()
+    );
+    assert!(!input.fill_until(1).unwrap());
+    let progress = input.transcode_eof_step(&mut decoder, &mut mapper, &mut short_output, 0, 1).unwrap();
+    assert!(matches!(progress.status(), codec::TranscodeStatus::NeedOutput { required } if required.get() == 2));
+    assert_eq!([0xAAAA], short_output);
+    let before_reads = input.inner().reads;
+    assert_eq!(1, decoder.eof_calls);
+    assert_eq!(1, Seek::stream_position(&mut input).unwrap());
+
+    let mut output = [0xAAAA; 2];
+    assert_eq!(2, input.transcode_eof_step(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap().written());
+    assert_eq!([7, 8], output);
+    assert_eq!(2, decoder.eof_calls);
+    assert_eq!(before_reads, input.inner().reads);
 }
 
 #[derive(Debug, Default)]
@@ -2307,7 +2464,6 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
             0,
             input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
         );
-        assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     } else {
         let mut decoder = EmptyEofDecoder::default();
         let mut complete_output = [0_u32; 2];
@@ -2317,7 +2473,6 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
                 .transcode(&mut decoder, &mut mapper, &mut complete_output, 0, 2)
                 .unwrap()
         );
-        assert!(format!("{input:?}").contains("eof_phase: Complete"));
     }
 
     let error = input
@@ -2325,7 +2480,6 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, use_standa
         .expect_err("uncertain zero-count refill should fail");
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert!(input.unread().is_empty());
-    assert!(format!("{input:?}").contains("eof_phase: Open"));
 
     let mut raw = [0_u8; 1];
     let error = if use_standard_read {
@@ -2395,7 +2549,6 @@ fn assert_nested_recovery_reopens_eof_phase(retry_pending: bool, path: NestedFai
             0,
             input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap()
         );
-        assert!(format!("{input:?}").contains("eof_phase: RetryPending"));
     } else {
         let mut complete_decoder = EmptyEofDecoder::default();
         assert_eq!(
@@ -2405,7 +2558,6 @@ fn assert_nested_recovery_reopens_eof_phase(retry_pending: bool, path: NestedFai
                 .unwrap()
         );
         decoder.eof_calls = complete_decoder.eof_calls;
-        assert!(format!("{input:?}").contains("eof_phase: Complete"));
     }
     let eof_calls = decoder.eof_calls;
 
@@ -2417,11 +2569,17 @@ fn assert_nested_recovery_reopens_eof_phase(retry_pending: bool, path: NestedFai
             unsafe { input.read_unchecked(&mut raw, 0, 1) }.unwrap_err()
         }
         NestedFailurePath::StandardRead => {
-            let mut raw = [0_u8; 1];
+            let mut raw = [0xA5_u8; 1];
             Read::read(&mut input, &mut raw).unwrap_err()
         }
     };
-    assert_eq!(ErrorKind::InvalidData, first_error.kind());
+    assert_eq!(
+        if matches!(path, NestedFailurePath::StandardRead) { ErrorKind::Other } else { ErrorKind::Interrupted },
+        first_error.kind()
+    );
+    if matches!(path, NestedFailurePath::StandardRead) {
+        assert_eq!(2, input.inner().calls);
+    }
     let first_transfer = first_error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
@@ -2477,6 +2635,7 @@ fn test_exact_zero_io_error_preserves_eof_phase() {
             events: VecDeque::from([
                 ScriptedReadEvent::Eof,
                 ScriptedReadEvent::Failure(ErrorKind::BrokenPipe, qubit_io::TransferProgress::Exact(0)),
+                ScriptedReadEvent::Eof,
             ]),
             calls: 0,
         };
@@ -2499,12 +2658,20 @@ fn test_exact_zero_io_error_preserves_eof_phase() {
             );
             decoder.eof_calls = complete_decoder.eof_calls;
         }
-        let expected_phase = if retry_pending { "RetryPending" } else { "Complete" };
         let error = input
             .fill_until(1)
             .expect_err("ordinary exact-zero I/O failure must be reported");
         assert_eq!(ErrorKind::BrokenPipe, error.kind());
-        assert!(format!("{input:?}").contains(&format!("eof_phase: {expected_phase}")));
+        let reads_after_error = input.inner().calls;
+        let eof_calls_after_error = decoder.eof_calls;
+        output.fill(0xAAAA);
+        assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap());
+        assert_eq!([0xAAAA; 2], output);
+        assert_eq!(reads_after_error, input.inner().calls);
+        assert_eq!(
+            eof_calls_after_error + usize::from(retry_pending),
+            decoder.eof_calls
+        );
     }
 }
 

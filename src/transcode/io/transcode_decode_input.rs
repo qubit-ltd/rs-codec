@@ -11,7 +11,6 @@ use core::fmt::Debug;
 use core::fmt::Formatter;
 use core::fmt::Result as FormatResult;
 use std::collections::TryReserveError;
-use std::error::Error as StdError;
 use std::io::Error;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -37,6 +36,7 @@ use super::internal::EofPhase;
 use super::internal::capacity_error_to_invalid_data;
 use super::internal::seek_error_to_io;
 use super::internal::standard_transfer_error_to_io;
+use super::internal::transfer_error_requires_recovery;
 use super::internal::transfer_error_to_io;
 use super::internal::validate_decode_progress;
 use super::internal::validate_eof_decode_progress;
@@ -1029,9 +1029,10 @@ where
     I: SeekableByteInput,
 {
     /// Seeks the wrapped byte input. The wrapped input may discard buffered
-    /// bytes even when the seek fails. Any seek call clears a pending EOF retry
-    /// boundary so a later transcode cannot bypass a buffered-position error.
-    /// This adapter stores no decoder-internal state.
+    /// bytes even when the seek fails. A successful `Current(0)` query
+    /// preserves the EOF phase because it does not move the stream; all other
+    /// seeks and failed queries reopen it so a later transcode cannot bypass a
+    /// buffered-position error. This adapter stores no decoder-internal state.
     ///
     /// # Parameters
     ///
@@ -1043,11 +1044,15 @@ where
     ///
     /// # Errors
     ///
-    /// Returns seek errors from the wrapped input.
+    /// Returns seek errors from the wrapped input. A successful `Current(0)`
+    /// query preserves the EOF phase; other seeks and failed queries reopen it.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
-        self.eof_phase = EofPhase::Open;
-        self.input.seek_to(position).map_err(seek_error_to_io)
+        let result = self.input.seek_to(position);
+        if !matches!(position, SeekFrom::Current(0)) || result.is_err() {
+            self.eof_phase = EofPhase::Open;
+        }
+        result.map_err(seek_error_to_io)
     }
 }
 
@@ -1193,30 +1198,6 @@ where
     }
 }
 
-/// Checks whether a transfer error or one of its sources requires position
-/// recovery.
-///
-/// # Parameters
-///
-/// - `error`: Transfer failure whose source chain is inspected.
-fn transfer_error_requires_recovery(error: &qubit_io::TransferError) -> bool {
-    let mut source: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(cause) = source {
-        if cause
-            .downcast_ref::<qubit_io::TransferError>()
-            .is_some_and(|error| matches!(error, qubit_io::TransferError::RecoveryRequired { .. }))
-        {
-            return true;
-        }
-        source = cause
-            .downcast_ref::<Error>()
-            .and_then(Error::get_ref)
-            .map(|inner| inner as &(dyn StdError + 'static))
-            .or_else(|| cause.source());
-    }
-    false
-}
-
 impl<I> Read for TranscodeDecodeInput<I>
 where
     I: ByteInput,
@@ -1236,10 +1217,13 @@ where
     ///
     /// Propagates wrapped input or buffer errors. A failure leaves the
     /// destination unchanged; confirmed bytes already buffered remain
-    /// available for a later read. Raw input failures reopen the EOF window
-    /// when unread data changed or the failure reports progress, recovery, or
-    /// an unknown location. An exact zero-progress failure with an unchanged
-    /// buffer preserves the existing EOF phase.
+    /// available for a later read. A direct or nested structured recovery
+    /// requirement reopens the EOF window even at exact zero progress.
+    /// Ordinary zero-progress `Interrupted` failures preserve the window so
+    /// standard I/O can retry them. Other raw input failures reopen the window
+    /// when unread data changed, progress was reported, or location is unknown.
+    /// An exact zero-progress failure with an unchanged buffer preserves the
+    /// existing EOF phase unless it requires recovery.
     #[inline]
     fn read(&mut self, output: &mut [u8]) -> Result<usize> {
         if output.is_empty() {
@@ -1287,8 +1271,10 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates wrapped seek errors. A failed seek may invalidate the
-    /// wrapped buffer's position and discard its unread window.
+    /// Propagates wrapped seek errors. A successful `Current(0)` query
+    /// preserves the EOF phase; other seeks and failed queries reopen it. A
+    /// failed seek may invalidate the wrapped buffer's position and discard
+    /// its unread window.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)
