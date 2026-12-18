@@ -3084,6 +3084,64 @@ fn test_trait_flush_does_not_expose_interrupted_for_partial_pending_delivery() {
 }
 
 #[test]
+fn test_sync_mirror_flush_requires_recovery() {
+    let mut output = TranscodeEncodeOutput::with_capacity(
+        ExactPartialErrorOutput {
+            mirror_once: true,
+            ..ExactPartialErrorOutput::default()
+        },
+        4,
+    );
+    assert_eq!(4, Write::write(&mut output, b"data").unwrap());
+    assert_eq!(0, output.inner().calls, "buffered write must not reach the sink");
+
+    let error = Write::flush(&mut output).expect_err("mixed mirror progress must require recovery");
+    assert_eq!(ErrorKind::InvalidData, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured mirror error should remain available");
+    let mirror = match transfer {
+        qubit_io::TransferError::Drain { cause, .. } => cause.as_ref(),
+        other => other,
+    };
+    assert_eq!(qubit_io::TransferProgress::Exact(2), mirror.progress());
+    assert_eq!(
+        Some(qubit_io::TransferProgress::AtLeast(0)),
+        mirror.mirrored_progress()
+    );
+    let branch = mirror.branch_error().expect("mirror branch error");
+    assert_eq!(ErrorKind::InvalidData, branch.kind());
+    assert_eq!(qubit_io::TransferProgress::AtLeast(0), branch.progress());
+    assert_eq!(
+        "unique mirrored branch diagnostic",
+        branch.raw_io_error().unwrap().to_string()
+    );
+    assert_eq!(b"da", output.inner().bytes.as_slice());
+    assert_eq!(1, output.inner().calls);
+    assert_eq!(0, output.inner().flushes);
+
+    assert_eq!(
+        ErrorKind::InvalidData,
+        Write::write(&mut output, b"x")
+            .expect_err("latched indeterminate output must reject new bytes")
+            .kind()
+    );
+    assert_eq!(b"da", output.inner().bytes.as_slice());
+    assert_eq!(1, output.inner().calls);
+    assert_eq!(0, output.inner().flushes);
+
+    let (inner, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Indeterminate(pending) = recovery else {
+        panic!("mixed mirror progress must preserve indeterminate pending output");
+    };
+    assert_eq!(b"ta", pending.readable());
+    assert_eq!(b"da", inner.bytes.as_slice());
+    assert_eq!(1, inner.calls, "decomposition must not retry sink delivery");
+    assert_eq!(0, inner.flushes, "decomposition must not flush the sink");
+}
+
+#[test]
 fn test_raw_write_does_not_replay_indeterminate_old_pending_or_accept_new_input() {
     let mut output = TranscodeEncodeOutput::with_capacity(
         ExactPartialErrorOutput {
@@ -3126,9 +3184,11 @@ fn test_raw_write_does_not_replay_indeterminate_old_pending_or_accept_new_input(
 struct ExactPartialErrorOutput {
     bytes: Vec<u8>,
     fail_once: bool,
+    mirror_once: bool,
     fail_kind: Option<ErrorKind>,
     fail_progress: Option<qubit_io::TransferProgress>,
     calls: usize,
+    flushes: usize,
 }
 
 impl Output for ExactPartialErrorOutput {
@@ -3136,6 +3196,21 @@ impl Output for ExactPartialErrorOutput {
 
     unsafe fn write_unchecked(&mut self, input: &[u8], index: usize, count: usize) -> qubit_io::TransferResult<usize> {
         self.calls += 1;
+        if self.mirror_once {
+            self.mirror_once = false;
+            let delivered = count.min(2);
+            self.bytes.extend_from_slice(&input[index..index + delivered]);
+            return Err(qubit_io::TransferError::mirror(
+                None,
+                Some(qubit_io::TransferError::from_io(
+                    Error::new(ErrorKind::InvalidData, "unique mirrored branch diagnostic"),
+                    qubit_io::TransferProgress::AtLeast(0),
+                )),
+                qubit_io::TransferProgress::Exact(delivered),
+                qubit_io::TransferProgress::AtLeast(0),
+            )
+            .expect("mirror must contain a failure"));
+        }
         if self.fail_once {
             self.fail_once = false;
             let delivered = count.min(2);
@@ -3151,6 +3226,7 @@ impl Output for ExactPartialErrorOutput {
     }
 
     fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        self.flushes += 1;
         Ok(())
     }
 }
