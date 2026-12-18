@@ -310,15 +310,19 @@ where
     /// Consumes this adapter without flushing the wrapped output.
     ///
     /// This method does not call [`Self::flush`] and performs no I/O. For
-    /// `Pending`, a confirmed accepted prefix has been removed and the returned
-    /// buffer contains the deterministic undelivered suffix of adapter-owned
-    /// units, which may be retried. For a direct large `write_all`, use the
-    /// structured transfer progress in the error source to locate the accepted
-    /// prefix in the caller-owned input; that input is not returned here.
-    /// `Indeterminate` means an inner I/O call unwound, a write returned an
-    /// error without exact accepted-prefix information, or a write reported an
-    /// impossible count. Reconcile external effects before replaying retained
-    /// units, even when that buffer is empty.
+    /// A retained suffix is known undelivered and may be retried only when the
+    /// recovery state is `Pending` and delivery is determinate at the relevant
+    /// layer. `Indeterminate` may coexist with a normal return or top-level
+    /// `Exact` progress when a nested structured cause or mirrored progress is
+    /// uncertain. Indeterminate recovery can be triggered, for example, when
+    /// an inner I/O call unwinds, exact accepted-prefix progress is missing, a
+    /// count is invalid, or a structured cause reports uncertainty. `AtLeast`
+    /// progress is not a deterministic replay point. Inspect downstream
+    /// recovery state and direct changes through the wrapped output before
+    /// continuing. For a direct large `write_all`, use structured transfer
+    /// progress in the error source to locate the accepted prefix in the
+    /// caller-owned input; that input is not returned here. Reconcile external
+    /// effects before replaying retained units, even when that buffer is empty.
     ///
     /// # Returns
     ///
