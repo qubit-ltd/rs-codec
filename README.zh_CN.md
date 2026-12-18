@@ -258,10 +258,16 @@ hooks 的 engine 见[用户手册](doc/user_guide.zh_CN.md)。
 消费。容量上界须覆盖所有可达瞬态；自有 adapter 可能分配内存，流式 API 使用调用方缓冲
 区。
 
-同步输入的 `transcode_step` 遇到零读时不会派发 EOF；可再次探测，并仅在确认窗口结束后
-显式调用 `transcode_eof_step`。批量 `transcode` 会在零读或未满足 `NeedInput` 的 refill 时
-结算当前窗口，并可能派发 EOF。异步调用方收到 `EndOfInput` 后，通过 `transcode_eof_step`
-派发 EOF。
+同步输入的 `transcode_step` 在空窗 refill 本次未读到数据时返回 `None`；这只报告本次
+refill 结果，不会派发 EOF。调用方可再次探测，并且仅在确认窗口结束后显式调用
+`transcode_eof_step`。批量 `transcode` 把零读视为当前窗口结束，并可能派发 EOF，包括
+`NeedInput` 后无法回填到请求宽度的情况。`fill_until` 仅在 unread 短于请求宽度时探测；之后显式
+读入的新数据可重开窗口。三个单值 `read_decoded*` 方法在普通流式解码成功时直接返回，不预探
+EOF；只有解码为 incomplete 且回填未达到请求宽度时才使用 EOF 语义重试。低于 codec 最小宽度的
+非空短尾可能先被消费再返回 `UnexpectedEof`，因此仅在可接受暂时零读或短尾消费时使用这些方法。
+异步调用方收到 `EndOfInput` 后，通过 `transcode_eof_step` 派发 EOF。成功的
+`SeekFrom::Current(0)` 位置查询保留 EOF 阶段；查询返回错误后才重新打开阶段，其他 seek 请求则在委派前
+重新打开。`clear_eof_retry` 可显式重开窗口。
 
 ## 延伸阅读
 

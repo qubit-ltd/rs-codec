@@ -577,12 +577,14 @@ where
 
     /// Transcodes one cancellation-safe progress step into the retained buffer.
     ///
-    /// This is the async wrapper for [`Self::poll_transcode`]. It returns after
-    /// one encoder invocation; callers that need to consume a whole source
-    /// range must advance the source index by [`TranscodeProgress::read`] and
-    /// call it again. Awaiting may poll while older pending units are being
-    /// delivered; the encoder is not called until that delivery completes, and
-    /// the returned progress describes only the single encoder invocation.
+    /// This is the async wrapper for [`Self::poll_transcode`]. A successful
+    /// nonzero request returns progress for exactly one encoder invocation;
+    /// callers that need to consume a whole source range must advance the
+    /// source index by [`TranscodeProgress::read`] and call it again. Awaiting
+    /// may poll while older pending units are being delivered; the encoder is
+    /// not called until that delivery completes. A zero-count request completes
+    /// without invoking the encoder, and preflight or pending-output delivery
+    /// can fail or return `Pending` before encoding.
     /// Range validation precedes all work; a valid zero-count range, including
     /// one at the input end, completes with `Complete(0, 0)` without querying
     /// or preparing capacity, delivering older output, or calling the encoder.

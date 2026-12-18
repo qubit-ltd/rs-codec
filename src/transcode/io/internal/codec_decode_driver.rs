@@ -58,13 +58,14 @@ where
     /// Reads one decoded value after codec lifecycle reset completed.
     ///
     /// The driver fills the shared buffer until the codec minimum is
-    /// available and retries after an incomplete report. It invokes
-    /// `Codec::decode_eof` only after an incomplete streaming decode and a
-    /// refill that returns zero. Since zero can be temporary, callers must
-    /// use this one-value API only when the current input window is known to
-    /// have ended. If the available short tail is below the codec minimum,
-    /// `prepare_buffered_window` consumes it before returning
-    /// `UnexpectedEof`.
+    /// available and retries after an incomplete report. Ordinary streaming
+    /// decode success is accepted without probing EOF. It invokes
+    /// `Codec::decode_eof` only after `DecodeFailure::Incomplete` and a refill
+    /// that cannot reach the requested total width. Since zero can be
+    /// temporary, callers must use this one-value API only when a zero refill
+    /// may end the current input window. If a nonempty short tail is below the
+    /// codec minimum, `prepare_buffered_window` consumes it before returning
+    /// `UnexpectedEof`; an empty-window error consumes no input.
     ///
     /// # Type Parameters
     ///

@@ -228,11 +228,23 @@ must cover every reachable transient state; owned adapters may allocate while
 streaming APIs use caller-provided buffers. Registry lookup is by validated ID
 and execution checks the erased input type before invoking user code.
 
-For synchronous input, a zero read from `transcode_step` does not dispatch EOF;
-probe again as needed and explicitly call `transcode_eof_step` after confirming
-the window ended. The batch `transcode` method settles its current window on a
-zero read or an unsatisfied `NeedInput` refill and may dispatch EOF. Async callers
-dispatch EOF with `transcode_eof_step` after `EndOfInput`.
+For synchronous input, `transcode_step` returns `None` when its empty-window
+refill gets no data; this reports only that refill attempt and does not dispatch
+EOF. Probe again as needed, and call `transcode_eof_step` only after confirming
+the window ended. Batch `transcode` treats a zero read as the end of its current
+window and may dispatch EOF, including when `NeedInput` cannot be refilled to
+its requested width. `fill_until` probes only when unread input is shorter than
+the requested width, and later explicit input can reopen the window. The three
+single-value `read_decoded*` methods accept ordinary streaming decode success
+without probing EOF; only an incomplete decode followed by a refill that cannot
+reach the required width is retried with EOF semantics. A nonempty tail shorter
+than the codec minimum can be consumed before `UnexpectedEof`, so use these
+methods only when a temporary zero read or consumed short tail is acceptable.
+Async callers dispatch EOF with `transcode_eof_step` after `EndOfInput`. A
+successful `SeekFrom::Current(0)` position query preserves the EOF phase; a
+query that returns an error reopens it after delegation returns, while other
+seek requests reopen it before delegation. `clear_eof_retry` explicitly reopens
+the window.
 
 ## Learn more
 

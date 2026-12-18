@@ -585,10 +585,13 @@ where
     /// # Returns
     ///
     /// Returns one decoded codec value. This single-value path treats a zero
-    /// refill as the end of its current input window and may retry with EOF
-    /// semantics. Call it only when that window is known to have ended; a
-    /// temporary zero read can otherwise consume a short tail and report
-    /// `UnexpectedEof`.
+    /// refill as the end of its current input window. Ordinary streaming
+    /// decode success is returned without probing EOF; EOF semantics are used
+    /// only after `DecodeFailure::Incomplete` and a refill that cannot reach
+    /// the requested total width. Call it only when a temporary zero read may
+    /// end this attempt's window: a nonempty tail below the codec minimum is
+    /// consumed before `UnexpectedEof`, while an empty-window error consumes
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -653,9 +656,12 @@ where
     ///
     /// Returns reset output, the main decoded value, and finish output. This
     /// single-value path treats a zero refill as the end of its current input
-    /// window and may retry with EOF semantics. Call it only when that window
-    /// is known to have ended; a temporary zero read can otherwise consume a
-    /// short tail and report `UnexpectedEof`.
+    /// window. Ordinary streaming decode success is returned without probing
+    /// EOF; EOF semantics are used only after `DecodeFailure::Incomplete` and
+    /// a refill that cannot reach the requested total width. Call it only when
+    /// a temporary zero read may end this attempt's window: a nonempty tail
+    /// below the codec minimum is consumed before `UnexpectedEof`, while an
+    /// empty-window error consumes nothing.
     ///
     /// # Errors
     ///
@@ -729,9 +735,13 @@ where
     ///
     /// Returns the main decoded value and the initialized lengths of both
     /// lifecycle output buffers. This single-value path treats a zero refill
-    /// as the end of its current input window and may retry with EOF semantics.
-    /// Call it only when that window is known to have ended; a temporary zero
-    /// read can otherwise consume a short tail and report `UnexpectedEof`.
+    /// as the end of its current input window. Ordinary streaming decode
+    /// success is returned without probing EOF; EOF semantics are used only
+    /// after `DecodeFailure::Incomplete` and a refill that cannot reach the
+    /// requested total width. Call it only when a temporary zero read may end
+    /// this attempt's window: a nonempty tail below the codec minimum is
+    /// consumed before `UnexpectedEof`, while an empty-window error consumes
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -909,8 +919,10 @@ where
     /// Use the step methods when the exact stop reason is needed. Explicitly
     /// refilling new units, any seek request other than a successful
     /// `SeekFrom::Current(0)` query reopens the phase before delegation, even
-    /// if `SeekFrom::Start` names the current logical position. A failed query
-    /// may require position recovery. Switching to raw/single-value reads
+    /// if `SeekFrom::Start` names the current logical position. A `Current(0)`
+    /// query that returns an error reopens the phase only after delegation
+    /// returns and may require position recovery. If it unwinds, that
+    /// post-return error branch does not run. Switching to raw/single-value reads
     /// changes the input context; callers remain responsible for the decoder
     /// lifecycle. If switching decoders after EOF `NeedOutput` without
     /// consuming or repositioning the buffer, call [`Self::clear_eof_retry`]
@@ -1081,12 +1093,13 @@ where
     /// observable through [`BufferedInput::unread`]. A successful
     /// `Current(0)` query preserves both the window and this adapter's EOF
     /// phase. Every other request reopens the EOF phase before delegation,
-    /// including `Start` at the current logical position. A failed query
-    /// reopens it after delegation returns, so a later transcode cannot bypass
-    /// a buffered-position error. Failed queries may discard the window and
-    /// invalidate the logical position, while a successful absolute seek
-    /// clears the original window. This adapter stores no decoder-internal
-    /// state.
+    /// including `Start` at the current logical position. A `Current(0)` query
+    /// that returns an error reopens the phase only after delegation returns,
+    /// so a later transcode cannot bypass a buffered-position error. If the
+    /// query unwinds, the post-return error branch does not run. Failed queries
+    /// may discard the window and invalidate the logical position, while a
+    /// successful absolute seek clears the original window. This adapter stores
+    /// no decoder-internal state.
     ///
     /// # Parameters
     ///
@@ -1217,13 +1230,15 @@ where
         Ok(DecodeLifecycleProgress::new(value, reset_written, finish_written))
     }
 
-    /// Refills the underlying buffer.
+    /// Refills the underlying buffer once for the batch decoder.
     ///
     /// # Returns
     ///
     /// Returns `true` if unread input is available after refill, or `false`
     /// when this refill gets no input. A zero read may be temporary and does
-    /// not by itself establish EOF.
+    /// not by itself establish permanent EOF. The batch path treats it as the
+    /// end of the current attempt's input window; buffered unread units remain
+    /// available, and a later refill that adds units reopens the window.
     ///
     /// # Errors
     ///
@@ -1354,7 +1369,8 @@ where
     /// preserves the window and EOF phase; every other request reopens the EOF
     /// phase before delegation, including `Start` at the current logical
     /// position. Failed queries reopen it after delegation returns and may
-    /// discard the window or invalidate the logical position.
+    /// discard the window or invalidate the logical position; an unwinding
+    /// query does not reach this post-return branch.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)
