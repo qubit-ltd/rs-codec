@@ -267,9 +267,30 @@ fn test_eof_retry_state_consume_zero_preserves_and_positive_clears() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
     start_eof_backpressure(&mut input, &mut decoder);
-
+    let reads_before = input.inner().position();
     input.consume(0);
+    let mut mapper = map_error;
+    let mut output = [99_u32; 4];
+    assert_eq!(2, input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap());
+    assert_eq!([99, 7, 8, 99], output);
+    assert_eq!(decoder.calls, ["ordinary", "eof", "eof"]);
+    assert_eq!(reads_before, input.inner().position());
+
+    let source = CountedChunkedByteInput {
+        events: VecDeque::from([Some(vec![7]), None, Some(vec![8])]),
+        calls: 0,
+    };
+    let mut input = TranscodeDecodeInput::with_capacity(source, 2);
+    let mut decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut decoder);
+    let reads_before = input.inner().calls;
     input.consume(1);
+    decoder.reset(&mut [], 0).expect("reset decoder after consuming buffered tail");
+    let mut output = [99_u32; 4];
+    assert_eq!(1, input.transcode(&mut decoder, &mut mapper, &mut output, 1, 2).unwrap());
+    assert_eq!([99, 8, 99, 99], output);
+    assert_eq!(decoder.calls, ["ordinary", "eof"]);
+    assert_eq!(reads_before + 2, input.inner().calls);
 }
 
 #[test]
@@ -1727,6 +1748,34 @@ impl Input for ChunkedByteInput {
     }
 }
 
+#[derive(Debug)]
+struct CountedChunkedByteInput {
+    events: VecDeque<Option<Vec<u8>>>,
+    calls: usize,
+}
+
+impl Input for CountedChunkedByteInput {
+    type Item = u8;
+
+    unsafe fn read_unchecked(
+        &mut self,
+        output: &mut [u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.calls += 1;
+        let Some(Some(chunk)) = self.events.pop_front() else {
+            return Ok(0);
+        };
+        let copied = count.min(chunk.len());
+        output[index..index + copied].copy_from_slice(&chunk[..copied]);
+        if copied < chunk.len() {
+            self.events.push_front(Some(chunk[copied..].to_vec()));
+        }
+        Ok(copied)
+    }
+}
+
 impl io_crate::Seekable for FailingSeekWithData {
     type Unit = u8;
 
@@ -2586,6 +2635,7 @@ fn test_exact_zero_io_error_preserves_eof_phase() {
             events: VecDeque::from([
                 ScriptedReadEvent::Eof,
                 ScriptedReadEvent::Failure(ErrorKind::BrokenPipe, qubit_io::TransferProgress::Exact(0)),
+                ScriptedReadEvent::Eof,
             ]),
             calls: 0,
         };
@@ -2612,6 +2662,16 @@ fn test_exact_zero_io_error_preserves_eof_phase() {
             .fill_until(1)
             .expect_err("ordinary exact-zero I/O failure must be reported");
         assert_eq!(ErrorKind::BrokenPipe, error.kind());
+        let reads_after_error = input.inner().calls;
+        let eof_calls_after_error = decoder.eof_calls;
+        output.fill(0xAAAA);
+        assert_eq!(0, input.transcode(&mut decoder, &mut mapper, &mut output, 0, 1).unwrap());
+        assert_eq!([0xAAAA; 2], output);
+        assert_eq!(reads_after_error, input.inner().calls);
+        assert_eq!(
+            eof_calls_after_error + usize::from(retry_pending),
+            decoder.eof_calls
+        );
     }
 }
 
