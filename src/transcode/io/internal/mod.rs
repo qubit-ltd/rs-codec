@@ -12,6 +12,7 @@ mod encode_output_error;
 mod transcode_progress_validation;
 
 use std::io::Error;
+use std::error::Error as StdError;
 
 use qubit_io::SeekError;
 use qubit_io::TransferError;
@@ -29,8 +30,9 @@ pub(super) fn transfer_error_to_io(error: TransferError) -> Error {
 /// Converts transfer failures for standard I/O retry boundaries.
 ///
 /// Only a direct interrupted I/O failure with exact zero progress and no
-/// recovery requirement retains `Interrupted`; other interrupted failures
-/// become `Other` while keeping the structured transfer error as their source.
+/// direct or nested recovery requirement retains `Interrupted`; other
+/// interrupted failures become `Other` while keeping the structured transfer
+/// error as their source.
 ///
 /// # Parameters
 ///
@@ -40,12 +42,35 @@ pub(super) fn standard_transfer_error_to_io(error: TransferError) -> Error {
         &error,
         TransferError::Io { cause, progress: TransferProgress::Exact(0) }
             if cause.kind() == std::io::ErrorKind::Interrupted
-    ) && error.recovery_cause().is_none();
+    ) && !transfer_error_requires_recovery(&error);
     if error.kind() == std::io::ErrorKind::Interrupted && !retryable {
         Error::other(error)
     } else {
         transfer_error_to_io(error)
     }
+}
+
+/// Checks whether a transfer error or one of its sources requires position recovery.
+///
+/// # Parameters
+///
+/// - `error`: Transfer failure whose source chain is inspected.
+pub(super) fn transfer_error_requires_recovery(error: &TransferError) -> bool {
+    let mut source: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<TransferError>()
+            .is_some_and(|error| matches!(error, TransferError::RecoveryRequired { .. }))
+        {
+            return true;
+        }
+        source = cause
+            .downcast_ref::<Error>()
+            .and_then(Error::get_ref)
+            .map(|inner| inner as &(dyn StdError + 'static))
+            .or_else(|| cause.source());
+    }
+    false
 }
 
 /// Wraps a structured seek failure while preserving its kind and source.
