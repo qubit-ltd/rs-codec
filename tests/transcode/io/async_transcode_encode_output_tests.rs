@@ -6,6 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
+use std::cell::Cell;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -306,6 +307,7 @@ impl TranscodeEncoder for CopyEncoder {
 
 #[derive(Debug, Default)]
 struct CountingCopyEncoder {
+    capacity_queries: Cell<usize>,
     transcode_calls: usize,
     reset_calls: usize,
     finish_calls: usize,
@@ -318,6 +320,7 @@ impl Transcoder for CountingCopyEncoder {
     type Error = TranscodeEncodeError<(), char>;
 
     fn max_transcode_output_len(&self, input_len: usize) -> Result<usize, CapacityError> {
+        self.capacity_queries.set(self.capacity_queries.get() + 1);
         Ok(input_len)
     }
 
@@ -795,6 +798,10 @@ struct ScriptedExactSink {
 }
 
 impl ScriptedExactSink {
+    fn calls(&self) -> usize {
+        self.gate.lock().expect("script gate lock").calls
+    }
+
     fn release(&self) {
         let waker = {
             let mut gate = self.gate.lock().expect("script gate lock");
@@ -884,6 +891,74 @@ fn test_async_poll_transcode_short_prefix_pending_then_exact_zero_error() {
         1, encoder.transcode_calls,
         "the pending current poll never invokes the encoder"
     );
+}
+
+#[test]
+fn test_async_poll_transcode_same_poll_exact_prefix_error() {
+    let sink = ScriptedExactSink::default();
+    let sink_control = sink.clone();
+    let mut output = AsyncTranscodeEncodeOutput::with_capacity(sink, 4);
+    let mut encoder = CountingCopyEncoder::default();
+    let mut mapper = |_| io::Error::other("copy encoder cannot fail");
+    assert_eq!(
+        TranscodeProgress::complete(4, 4),
+        complete(output.transcode_async(&mut encoder, &mut mapper, &['a', 'b', 'c', 'd'], 0, 4))
+            .expect("fill old pending buffer"),
+    );
+    assert_eq!(4, output.pending_len());
+    let transcode_calls_after_prefill = encoder.transcode_calls;
+
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
+    let error = match Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut mapper, &['x'], 0, 1) {
+        Poll::Ready(Err(error)) => error,
+        other => panic!("expected same-poll exact-prefix delivery error, got {other:?}"),
+    };
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured delivery error is retained");
+    assert_eq!(qubit_io::TransferProgress::Exact(2), transfer.progress());
+    assert_eq!(b"ab", sink_control.bytes.lock().unwrap().as_slice());
+    let (_, recovery) = output.into_parts();
+    let qubit_io::BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("exact progress must retain a determinate pending suffix");
+    };
+    assert_eq!(b"cd", pending.readable());
+    assert_eq!(transcode_calls_after_prefill, encoder.transcode_calls);
+}
+
+#[test]
+fn test_async_poll_transcode_zero_count_preserves_pending_output() {
+    let sink = ScriptedExactSink::default();
+    let sink_control = sink.clone();
+    let mut output = AsyncTranscodeEncodeOutput::with_capacity(sink, 4);
+    let mut encoder = CountingCopyEncoder::default();
+    let mut mapper = |_| io::Error::other("copy encoder cannot fail");
+    assert_eq!(
+        TranscodeProgress::complete(4, 4),
+        complete(output.transcode_async(&mut encoder, &mut mapper, &['a', 'b', 'c', 'd'], 0, 4))
+            .expect("fill pending buffer"),
+    );
+    assert_eq!(4, output.pending_len());
+    let capacity_queries_after_prefill = encoder.capacity_queries.get();
+    let transcode_calls_after_prefill = encoder.transcode_calls;
+
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
+    assert!(matches!(
+        Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut mapper, &['x'], 1, 0),
+        Poll::Ready(Ok(progress)) if progress == TranscodeProgress::complete(0, 0),
+    ));
+    assert_eq!(capacity_queries_after_prefill, encoder.capacity_queries.get());
+    assert_eq!(transcode_calls_after_prefill, encoder.transcode_calls);
+    assert_eq!(0, sink_control.calls());
+    assert!(sink_control.bytes.lock().unwrap().is_empty());
+    let (_, recovery) = output.into_parts();
+    let qubit_io::BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("zero-count request must preserve determinate pending output");
+    };
+    assert_eq!(b"abcd", pending.readable());
 }
 
 #[test]
