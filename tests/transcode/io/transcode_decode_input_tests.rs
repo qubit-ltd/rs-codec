@@ -445,6 +445,27 @@ fn test_eof_tail_failed_seek_requires_position_recovery() {
 }
 
 #[test]
+fn test_eof_tail_failed_position_query_requires_position_recovery() {
+    let mut input = TranscodeDecodeInput::with_capacity(FailingSeekWithData(Cursor::new(vec![7_u8])), 1);
+    let mut decoder = EofRetryDecoder::default();
+    start_eof_backpressure(&mut input, &mut decoder);
+    assert_eq!(input.unread(), &[7]);
+    assert_eq!(
+        Seek::stream_position(&mut input).unwrap_err().kind(),
+        ErrorKind::BrokenPipe
+    );
+    assert!(input.unread().is_empty());
+
+    let mut output = [99_u32; 4];
+    let error = input
+        .transcode(&mut decoder, &mut map_error, &mut output, 1, 2)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(decoder.calls, ["ordinary", "eof"]);
+    assert_eq!(output, [99; 4]);
+}
+
+#[test]
 fn test_eof_tail_refill_without_new_units_preserves_retry() {
     let mut input = TranscodeDecodeInput::with_capacity(Cursor::new(vec![7_u8]), 1);
     let mut decoder = EofRetryDecoder::default();
