@@ -2063,6 +2063,70 @@ fn test_finish_delivery_error_retries_flush_without_repeating_trailer() {
     );
 }
 
+#[test]
+fn test_finish_delegate_flush_error_retries_without_rewriting_trailer() {
+    let inner = FinishFlushErrorOutput::default();
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 3);
+    let mut encoder = TrailerEncoder::default();
+    let mut mapper = |_| Error::other("trailer encoder error");
+
+    let error = output
+        .finish(&mut encoder, &mut mapper)
+        .expect_err("the first downstream flush error should be returned");
+
+    assert_eq!(ErrorKind::BrokenPipe, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("flush failure should retain its transfer diagnostics");
+    assert!(matches!(transfer, qubit_io::TransferError::Flush { .. }));
+    assert_eq!(TransferProgress::Exact(3), transfer.progress());
+    let raw_error = transfer
+        .raw_io_error()
+        .expect("flush failure should retain its raw I/O diagnostic");
+    assert_eq!(ErrorKind::BrokenPipe, raw_error.kind());
+    assert_eq!("scripted finish flush error", raw_error.to_string());
+    assert_eq!(&[0xeeee, 0xbeef, 0xdead], output.inner().units.as_slice());
+    assert_eq!(1, output.inner().write_calls);
+    assert_eq!(1, output.inner().flush_calls);
+    assert_eq!(1, encoder.finish_calls);
+
+    output.flush().expect("retry should flush without rewriting the trailer");
+
+    assert_eq!(&[0xeeee, 0xbeef, 0xdead], output.inner().units.as_slice());
+    assert_eq!(1, output.inner().write_calls);
+    assert_eq!(2, output.inner().flush_calls);
+    assert_eq!(1, encoder.finish_calls);
+}
+
+#[derive(Debug, Default)]
+struct FinishFlushErrorOutput {
+    units: Vec<u16>,
+    write_calls: usize,
+    flush_calls: usize,
+}
+
+impl Output for FinishFlushErrorOutput {
+    type Item = u16;
+
+    unsafe fn write_unchecked(&mut self, input: &[u16], index: usize, count: usize) -> qubit_io::TransferResult<usize> {
+        self.write_calls += 1;
+        self.units.extend_from_slice(&input[index..index + count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        self.flush_calls += 1;
+        if self.flush_calls == 1 {
+            return Err(qubit_io::TransferError::from_io(
+                Error::new(ErrorKind::BrokenPipe, "scripted finish flush error"),
+                qubit_io::TransferProgress::Exact(0),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 struct FinishErrorOutput {
     units: Vec<u16>,
