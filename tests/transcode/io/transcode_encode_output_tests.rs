@@ -799,6 +799,7 @@ impl TranscodeEncoder for ZeroOutputEncoder {
 struct FinishEncoder {
     finished: bool,
     fail_finish: bool,
+    fail_after_finish_write: bool,
     transcode_calls: usize,
     max_finish_queries: Cell<usize>,
     fail_max_finish_output_len: bool,
@@ -906,8 +907,31 @@ impl Transcoder for FinishEncoder {
             }));
         }
         output[output_index] = 0xeeee;
+        if self.fail_after_finish_write {
+            return Err(domain(PairEncodeError::CapacityOverflow));
+        }
         self.finished = true;
         Ok(1)
+    }
+}
+
+#[derive(Debug, Default)]
+struct NoIoUnitOutput;
+
+impl Output for NoIoUnitOutput {
+    type Item = u16;
+
+    unsafe fn write_unchecked(
+        &mut self,
+        _input: &[u16],
+        _index: usize,
+        _count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        panic!("finish_to_buffer must not write to the wrapped output");
+    }
+
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        panic!("finish_to_buffer must not flush the wrapped output");
     }
 }
 
@@ -1879,6 +1903,40 @@ fn test_buffered_encode_output_finish_to_buffer_defers_delivery() {
     assert!(inner.units.is_empty());
     assert!(!inner.flushed);
     assert_eq!(&[0xeeee], pending.readable());
+}
+
+#[test]
+fn test_finish_to_buffer_keeps_failed_trailer_uncommitted() {
+    let mut output = TranscodeEncodeOutput::with_capacity(NoIoUnitOutput, 1);
+    let mut encoder = FinishEncoder {
+        fail_after_finish_write: true,
+        ..FinishEncoder::default()
+    };
+    let mut map_error = |error: TranscodeEncodeError<PairEncodeError, u32>| {
+        assert!(matches!(
+            error.domain_ref(),
+            Some(PairEncodeError::CapacityOverflow)
+        ));
+        Error::other("trailer rejected")
+    };
+
+    let progress = output
+        .transcode(&mut encoder, &mut map_error, &[0x1234], 0, 1)
+        .expect("input should fill the output buffer");
+    assert_eq!(progress, 1);
+    assert_eq!(output.spare_capacity(), 0);
+
+    let error = output
+        .finish_to_buffer(&mut encoder, &mut map_error)
+        .expect_err("the encoder should fail after writing its trailer");
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!("trailer rejected", error.to_string());
+
+    let (_, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("failed finish must retain pending output without I/O");
+    };
+    assert_eq!(&[0x1234], pending.readable());
 }
 
 #[test]
