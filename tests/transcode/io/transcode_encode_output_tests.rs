@@ -1877,7 +1877,38 @@ fn test_buffered_encode_output_finish_to_buffer_defers_delivery() {
         panic!("finish_to_buffer must not attempt output I/O");
     };
     assert!(inner.units.is_empty());
+    assert!(!inner.flushed);
     assert_eq!(&[0xeeee], pending.readable());
+}
+
+#[test]
+fn test_buffered_encode_output_finish_to_buffer_full_pending_defers_delivery() {
+    let output = UnitOutput {
+        fail_write: true,
+        ..UnitOutput::default()
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(output, 1);
+    let mut encoder = FinishEncoder::default();
+    let mut mapper: fn(TranscodeEncodeError<PairEncodeError, u32>) -> Error = map_error;
+
+    let written = encode_with(&mut output, &mut encoder, &[0x1234], 0, 1)
+        .expect("encoding should fill the output buffer");
+    assert_eq!(written, 1);
+    assert_eq!(output.spare_capacity(), 0);
+    assert!(output.inner().units.is_empty());
+    assert!(!output.inner().flushed);
+
+    output
+        .finish_to_buffer(&mut encoder, &mut mapper)
+        .expect("finish should append its trailer without delivering pending units");
+
+    let (inner, recovery) = output.into_parts();
+    let BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("finish_to_buffer must preserve the full output buffer without delivery");
+    };
+    assert_eq!(&[0x1234, 0xeeee], pending.readable());
+    assert!(inner.units.is_empty());
+    assert!(!inner.flushed);
 }
 
 #[test]
