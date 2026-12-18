@@ -1867,6 +1867,92 @@ fn test_buffered_encode_output_finish_to_buffer_defers_delivery() {
 }
 
 #[test]
+fn test_finish_delivery_error_retries_flush_without_repeating_trailer() {
+    let inner = FinishErrorOutput { fail_once: true, ..FinishErrorOutput::default() };
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 3);
+    let mut encoder = TrailerEncoder::default();
+    let mut mapper = |_| Error::other("trailer encoder error");
+
+    let error = output
+        .finish(&mut encoder, &mut mapper)
+        .expect_err("the first exact sink error should be returned");
+
+    assert_eq!(ErrorKind::Other, error.kind());
+    assert_eq!(1, encoder.finish_calls, "finish invokes the encoder once before delivery");
+    assert_eq!(&[0xeeee], output.inner().units.as_slice(), "the sink confirms only its prefix");
+    output.flush().expect("retry only the retained trailer suffix");
+    assert_eq!(&[0xeeee, 0xbeef, 0xdead], output.inner().units.as_slice());
+    assert_eq!(1, encoder.finish_calls, "flush must not invoke encoder finalization again");
+}
+
+#[derive(Debug, Default)]
+struct FinishErrorOutput {
+    units: Vec<u16>,
+    fail_once: bool,
+}
+
+impl Output for FinishErrorOutput {
+    type Item = u16;
+
+    unsafe fn write_unchecked(&mut self, input: &[u16], index: usize, count: usize) -> qubit_io::TransferResult<usize> {
+        if self.fail_once {
+            self.fail_once = false;
+            let delivered = count.min(1);
+            self.units.extend_from_slice(&input[index..index + delivered]);
+            return Err(qubit_io::TransferError::from_io(
+                Error::other("scripted finish delivery error"),
+                qubit_io::TransferProgress::Exact(delivered),
+            ));
+        }
+        self.units.extend_from_slice(&input[index..index + count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct TrailerEncoder {
+    finish_calls: usize,
+}
+
+impl Transcoder for TrailerEncoder {
+    type Input = ();
+    type Output = u16;
+    type Error = TranscodeEncodeError<(), ()>;
+
+    fn max_transcode_output_len(&self, _input_len: usize) -> Result<usize, CapacityError> {
+        Ok(0)
+    }
+
+    fn max_finish_output_len(&self) -> Result<usize, CapacityError> {
+        Ok(3)
+    }
+
+    fn reset(&mut self, _output: &mut [u16], _output_index: usize) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
+    fn transcode(
+        &mut self,
+        _input: &[()],
+        input_index: usize,
+        _output: &mut [u16],
+        _output_index: usize,
+    ) -> Result<TranscodeProgress, Self::Error> {
+        Ok(TranscodeProgress::complete(input_index, 0))
+    }
+
+    fn finish(&mut self, output: &mut [u16], output_index: usize) -> Result<usize, Self::Error> {
+        self.finish_calls += 1;
+        output[output_index..output_index + 3].copy_from_slice(&[0xeeee, 0xbeef, 0xdead]);
+        Ok(3)
+    }
+}
+
+#[test]
 fn test_finish_to_buffer_returns_error_for_indeterminate_output() {
     let output = UnitOutput {
         fail_write: true,

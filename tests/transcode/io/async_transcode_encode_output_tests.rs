@@ -25,6 +25,7 @@ use qubit_codec::TranscodeFailure;
 use qubit_codec::TranscodeProgress;
 use qubit_codec::Transcoder;
 use qubit_io::AsyncOutput;
+use qubit_io::AsyncBufferedOutput;
 use qubit_utils as utils_crate;
 use thiserror::Error as ThisError;
 
@@ -777,6 +778,144 @@ fn test_async_transcode_wake_latest_drain_waker() {
     assert_eq!(0, a.0.load(Ordering::SeqCst));
     assert_eq!(1, b.0.load(Ordering::SeqCst));
     assert!(matches!(future.as_mut().poll(&mut cb), Poll::Ready(Ok(()))));
+}
+
+#[derive(Default)]
+struct ScriptGate {
+    calls: usize,
+    ready: bool,
+    waker: Option<Waker>,
+}
+
+#[derive(Clone, Default)]
+struct ScriptedExactSink {
+    gate: Arc<Mutex<ScriptGate>>,
+    bytes: Arc<Mutex<Vec<u8>>>,
+    pend_after_prefix: bool,
+}
+
+impl ScriptedExactSink {
+    fn release(&self) {
+        let waker = {
+            let mut gate = self.gate.lock().expect("script gate lock");
+            gate.ready = true;
+            gate.waker.take()
+        };
+        waker.expect("pending sink poll registered a waker").wake();
+    }
+}
+
+impl AsyncOutput for ScriptedExactSink {
+    type Item = u8;
+
+    unsafe fn poll_write_unchecked(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        input: &[u8],
+        index: usize,
+        count: usize,
+    ) -> Poll<qubit_io::TransferResult<usize>> {
+        let mut gate = self.gate.lock().expect("script gate lock");
+        let call = gate.calls;
+        if call == 1 && self.pend_after_prefix && !gate.ready {
+            gate.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        gate.calls += 1;
+        if call == 0 {
+            let written = count.min(2);
+            self.bytes.lock().expect("sink bytes lock").extend_from_slice(&input[index..index + written]);
+            return Poll::Ready(Ok(written));
+        }
+        Poll::Ready(Err(qubit_io::TransferError::from_io(
+            io::Error::other("scripted exact-zero failure"),
+            qubit_io::TransferProgress::Exact(0),
+        )))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<qubit_io::TransferResult<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn test_async_poll_transcode_short_prefix_pending_then_exact_zero_error() {
+    let sink = ScriptedExactSink { pend_after_prefix: true, ..ScriptedExactSink::default() };
+    let sink_control = sink.clone();
+    let mut output = AsyncTranscodeEncodeOutput::with_capacity(sink, 4);
+    let mut encoder = CountingCopyEncoder::default();
+    let mut mapper = |_| io::Error::other("copy encoder cannot fail");
+    assert_eq!(
+        TranscodeProgress::complete(4, 4),
+        complete(output.transcode_async(&mut encoder, &mut mapper, &['a', 'b', 'c', 'd'], 0, 4))
+            .expect("fill old pending buffer"),
+    );
+    assert_eq!(4, output.pending_len());
+
+    let waker = Waker::noop();
+    let mut context = Context::from_waker(waker);
+    assert!(matches!(
+        Pin::new(&mut output).poll_transcode(&mut context, &mut encoder, &mut mapper, &['x'], 0, 1),
+        Poll::Pending,
+    ));
+    sink_control.release();
+    let error = match Pin::new(&mut output).poll_transcode(
+        &mut context, &mut encoder, &mut mapper, &['x'], 0, 1,
+    ) {
+        Poll::Ready(Err(error)) => error,
+        other => panic!("expected exact-zero delivery error, got {other:?}"),
+    };
+    let transfer = error.get_ref().and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("structured delivery error is retained");
+    assert_eq!(qubit_io::TransferProgress::Exact(0), transfer.progress());
+    assert_eq!(b"ab", sink_control.bytes.lock().unwrap().as_slice());
+    let (_, recovery) = output.into_parts();
+    let qubit_io::BufferedOutputRecovery::Pending(pending) = recovery else {
+        panic!("exact progress must retain a determinate pending suffix");
+    };
+    assert_eq!(b"cd", pending.readable());
+    assert_eq!(1, encoder.transcode_calls, "the pending current poll never invokes the encoder");
+}
+
+#[test]
+fn test_async_flush_nested_buffer_reports_each_layer_progress() {
+    let sink = ScriptedExactSink::default();
+    let sink_control = sink.clone();
+    let inner = AsyncBufferedOutput::with_capacity(sink, 8);
+    let mut outer = AsyncTranscodeEncodeOutput::with_capacity(inner, 4);
+    let mut encoder = CountingCopyEncoder::default();
+    let mut mapper = |_| io::Error::other("copy encoder cannot fail");
+    assert_eq!(
+        TranscodeProgress::complete(4, 4),
+        complete(outer.transcode_async(&mut encoder, &mut mapper, &['a', 'b', 'c', 'd'], 0, 4))
+            .expect("encode all values into outer layer"),
+    );
+
+    let error = complete(outer.flush_async()).expect_err("downstream sink fails after its prefix");
+    let transfer = error.get_ref().and_then(|source| source.downcast_ref::<qubit_io::TransferError>())
+        .expect("outer I/O error retains structured transfer details");
+    let qubit_io::TransferError::Drain { cause, progress } = transfer else {
+        panic!("outer flush should retain its completed delivery layer");
+    };
+    assert_eq!(qubit_io::TransferProgress::Exact(2), *progress);
+    let qubit_io::TransferError::Drain { cause, progress } = cause.as_ref() else {
+        panic!("inner buffered layer should report its own drain progress");
+    };
+    assert_eq!(qubit_io::TransferProgress::Exact(2), *progress);
+    assert_eq!(qubit_io::TransferProgress::Exact(4), cause.progress());
+    assert_eq!(b"ab", sink_control.bytes.lock().unwrap().as_slice());
+
+    let (inner, outer_recovery) = outer.into_parts();
+    let qubit_io::BufferedOutputRecovery::Pending(outer_pending) = outer_recovery else {
+        panic!("outer layer must return a determinate recovery state");
+    };
+    assert!(outer_pending.is_empty(), "outer units were all handed to the inner buffer");
+    let (sink, inner_recovery) = inner.into_parts();
+    let qubit_io::BufferedOutputRecovery::Pending(inner_pending) = inner_recovery else {
+        panic!("inner layer must retain its exact undelivered suffix");
+    };
+    assert_eq!(b"cd", inner_pending.readable());
+    assert_eq!(b"ab", sink.bytes.lock().unwrap().as_slice());
 }
 
 #[test]

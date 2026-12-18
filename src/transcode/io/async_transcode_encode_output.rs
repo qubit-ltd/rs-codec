@@ -301,7 +301,9 @@ where
     ///
     /// # Returns
     ///
-    /// Returns the wrapped output and its recovery state without flushing.
+    /// Returns the wrapped output and this layer's recovery state without
+    /// flushing. `Pending` contains units still owned by this layer; units
+    /// already handed to a downstream buffered output belong to that output.
     /// Match [`BufferedOutputRecovery::Pending`] to handle definitely
     /// undelivered units. [`BufferedOutputRecovery::Indeterminate`] requires
     /// reconciling external effects before replaying retained units.
@@ -336,13 +338,16 @@ where
         self.output.flush_async().await.map_err(transfer_error_to_io)
     }
 
-    /// Delivers pending transcoded units without flushing the wrapped output.
+    /// Delivers pending transcoded units to the directly wrapped output
+    /// without flushing it. If that output is buffered, delivery only
+    /// transfers ownership to that layer; use [`Self::flush_async`] to also
+    /// advance the downstream flush operation.
     ///
     /// # Returns
     ///
-    /// Returns `Ok(())` when older pending units have been delivered. This
-    /// method does not flush the wrapped sink or report progress for a current
-    /// transcode input slice.
+    /// Returns `Ok(())` when older pending units have been handed to the
+    /// directly wrapped output. It does not flush that output or report
+    /// progress for a current transcode input slice.
     ///
     /// # Errors
     ///
@@ -417,7 +422,11 @@ where
     /// conservative spare range available. Once it invokes `encoder`, it
     /// advances the produced units and returns immediately without another
     /// poll. The returned [`TranscodeProgress`] is therefore the exact source
-    /// range committed by this call.
+    /// range committed by this call. Any `Pending` returned while draining old
+    /// units belongs to this poll operation and consumes no current input; once
+    /// the sink wakes the task, a later poll may finish that drain and invoke
+    /// the encoder exactly once. Progress and errors are relative to that one
+    /// invocation, not cumulative across polls or the whole input slice.
     ///
     /// # Type Parameters
     ///
@@ -522,7 +531,9 @@ where
     /// This is the async wrapper for [`Self::poll_transcode`]. It returns after
     /// one encoder invocation; callers that need to consume a whole source
     /// range must advance the source index by [`TranscodeProgress::read`] and
-    /// call it again.
+    /// call it again. Awaiting may poll while older pending units are being
+    /// delivered; the encoder is not called until that delivery completes, and
+    /// the returned progress describes only the single encoder invocation.
     ///
     /// # Type Parameters
     ///

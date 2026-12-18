@@ -48,9 +48,12 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// lets one buffered output drive different encoders without nesting buffers or
 /// storing codec-specific state in the buffer owner.
 ///
-/// [`Self::flush`] only drains already buffered units. State-aware streaming
-/// encoders can use [`Self::reset`], [`Self::transcode`], and [`Self::finish`]
-/// explicitly.
+/// [`Self::flush`] only drains already buffered units and does not finish an
+/// encoder. State-aware streaming encoders can use [`Self::reset`],
+/// [`Self::transcode`], and [`Self::finish`] explicitly. [`Self::finish`]
+/// finalizes the encoder, drains its buffered output, and flushes the wrapped
+/// sink; [`Self::finish_to_buffer`] separates successful finalization from
+/// later delivery.
 ///
 /// Pending units should be flushed or recovered before this adapter is
 /// dropped. Its wrapped buffer makes a best-effort drain during drop whenever
@@ -304,14 +307,19 @@ where
     ///
     /// # Returns
     ///
-    /// The wrapped output and pending or indeterminate units.
+    /// The wrapped output and this adapter layer's pending or indeterminate
+    /// units. Any units already accepted by a buffered wrapped output are
+    /// owned by that downstream layer and are not included in this recovery
+    /// buffer.
     #[must_use = "the returned output and recovery status must be handled"]
     #[inline]
     pub fn into_parts(self) -> (O, BufferedOutputRecovery<O::Item>) {
         self.output.into_parts()
     }
 
-    /// Flushes buffered units without finishing any encoder stream.
+    /// Drains buffered units to the wrapped output without finishing any
+    /// encoder stream. If the wrapped output buffers writes, ownership moves
+    /// to that downstream layer; flushing that layer remains separate.
     ///
     /// # Errors
     ///
@@ -794,7 +802,9 @@ where
     ///
     /// This method writes final units directly into the internal spare buffer,
     /// growing it when [`Transcoder::max_finish_output_len`] exceeds the
-    /// current capacity.
+    /// current capacity, then drains the buffer and flushes the wrapped output.
+    /// Finalization occurs once before delivery; if delivery fails, retry
+    /// [`Self::flush`] instead of calling `finish` again.
     ///
     /// # Type Parameters
     ///
@@ -830,7 +840,9 @@ where
     ///
     /// This method separates encoder finalization from output delivery. It is
     /// useful when a caller must record successful finalization before a later
-    /// flush can fail. Call [`Self::flush`] to deliver the retained units.
+    /// flush can fail. Success is the commit boundary: finalization has run
+    /// once and its units are retained by this layer. Call [`Self::flush`] to
+    /// deliver them without finalizing again.
     ///
     /// # Type Parameters
     ///
