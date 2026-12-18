@@ -2433,9 +2433,7 @@ fn test_stream_position_preserves_pending_eof_retry() {
     let mut output = [0xAAAA; 2];
     assert_eq!(
         2,
-        input
-            .transcode(&mut decoder, &mut mapper, &mut output, 0, 2)
-            .unwrap()
+        input.transcode(&mut decoder, &mut mapper, &mut output, 0, 2).unwrap()
     );
     assert_eq!([7, 8], output);
     assert_eq!(2, decoder.eof_calls);
@@ -2466,8 +2464,8 @@ impl io_crate::Seekable for MoveThenPanicSeekInput {
     type Unit = u8;
 
     fn seek_to(&mut self, position: SeekFrom) -> std::result::Result<u64, qubit_io::SeekError> {
-        let moved = Seek::seek(&mut self.inner, position)
-            .map_err(|error| qubit_io::SeekError::primary(error, None, None))?;
+        let moved =
+            Seek::seek(&mut self.inner, position).map_err(|error| qubit_io::SeekError::primary(error, None, None))?;
         panic!("seek moved to {moved} before panicking");
     }
 }
@@ -2559,9 +2557,9 @@ impl Transcoder for EmptyRetryEofDecoder {
 
 #[derive(Clone, Copy)]
 enum RefillObservation {
-    ImmediateBatch,
-    RawReadThenBatch,
-    StandardReadThenBatch,
+    Immediate,
+    RawRead,
+    StandardRead,
 }
 
 fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, observation: RefillObservation) {
@@ -2600,19 +2598,24 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, observatio
     assert_eq!(ErrorKind::BrokenPipe, error.kind());
     assert!(input.unread().is_empty());
 
-    let eof_calls_before_batch = if retry_pending { retry_decoder.eof_calls } else { complete_decoder.eof_calls };
+    let eof_calls_before_batch = if retry_pending {
+        retry_decoder.eof_calls
+    } else {
+        complete_decoder.eof_calls
+    };
     let mut sentinel = [0xAAAA_u32; 1];
     let error = if retry_pending {
         let error = match observation {
-            RefillObservation::ImmediateBatch => input
+            RefillObservation::Immediate => input
                 .transcode(&mut retry_decoder, &mut mapper, &mut sentinel, 0, 1)
                 .unwrap_err(),
-            RefillObservation::RawReadThenBatch | RefillObservation::StandardReadThenBatch => {
+            RefillObservation::RawRead | RefillObservation::StandardRead => {
                 let mut raw = [0_u8; 1];
-                let read_error = if matches!(observation, RefillObservation::StandardReadThenBatch) {
+                let read_error = if matches!(observation, RefillObservation::StandardRead) {
                     Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
                 } else {
-                    // SAFETY: The one-byte output slice is a valid destination range.
+                    // SAFETY: The one-byte output slice is a valid destination
+                    // range.
                     unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
                 };
                 assert_eq!(ErrorKind::InvalidData, read_error.kind());
@@ -2625,15 +2628,16 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, observatio
         error
     } else {
         let error = match observation {
-            RefillObservation::ImmediateBatch => input
+            RefillObservation::Immediate => input
                 .transcode(&mut complete_decoder, &mut mapper, &mut sentinel, 0, 1)
                 .unwrap_err(),
-            RefillObservation::RawReadThenBatch | RefillObservation::StandardReadThenBatch => {
+            RefillObservation::RawRead | RefillObservation::StandardRead => {
                 let mut raw = [0_u8; 1];
-                let read_error = if matches!(observation, RefillObservation::StandardReadThenBatch) {
+                let read_error = if matches!(observation, RefillObservation::StandardRead) {
                     Read::read(&mut input, &mut raw).expect_err("standard read must check position recovery")
                 } else {
-                    // SAFETY: The one-byte output slice is a valid destination range.
+                    // SAFETY: The one-byte output slice is a valid destination
+                    // range.
                     unsafe { input.read_unchecked(&mut raw, 0, 1) }.expect_err("raw read must check position recovery")
                 };
                 assert_eq!(ErrorKind::InvalidData, read_error.kind());
@@ -2667,32 +2671,32 @@ fn assert_at_least_zero_refill_reopens_eof_phase(retry_pending: bool, observatio
 
 #[test]
 fn test_at_least_zero_refill_reopens_complete_eof_before_raw_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::RawReadThenBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::RawRead);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_complete_eof_before_standard_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::StandardReadThenBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::StandardRead);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_retry_eof_before_raw_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::RawReadThenBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::RawRead);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_retry_eof_before_standard_read_and_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::StandardReadThenBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::StandardRead);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_complete_eof_before_immediate_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::ImmediateBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(false, RefillObservation::Immediate);
 }
 
 #[test]
 fn test_at_least_zero_refill_reopens_retry_eof_before_immediate_batch() {
-    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::ImmediateBatch);
+    assert_at_least_zero_refill_reopens_eof_phase(true, RefillObservation::Immediate);
 }
 
 #[derive(Clone, Copy)]

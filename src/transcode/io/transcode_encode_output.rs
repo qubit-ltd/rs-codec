@@ -52,10 +52,11 @@ use crate::value::codec_value_lifecycle::max_complete_encode_units;
 /// wrapped output, and does not finish an encoder. State-aware streaming
 /// encoders can use [`Self::reset`], [`Self::transcode`], and [`Self::finish`]
 /// explicitly. [`Self::finish`] finalizes the encoder, drains its buffered
-/// output, and delegates flush to the wrapped output. [`Self::finish_to_buffer`]
-/// separates successful finalization from later delivery. Successful
-/// finalization commits the encoder phase and trailer; if later delivery fails,
-/// use [`Self::flush`] to continue instead of calling `finish` again.
+/// output, and delegates flush to the wrapped output.
+/// [`Self::finish_to_buffer`] separates successful finalization from later
+/// delivery. Successful finalization commits the encoder phase and trailer; if
+/// later delivery fails, use [`Self::flush`] to continue instead of calling
+/// `finish` again.
 ///
 /// Pending units should be flushed or recovered before this adapter is
 /// dropped. Its wrapped buffer makes a best-effort drain during drop whenever

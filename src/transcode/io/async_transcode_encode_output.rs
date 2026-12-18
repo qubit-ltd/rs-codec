@@ -469,10 +469,10 @@ where
     /// input. An error is scoped to the current poll: a prefix confirmed by an
     /// earlier poll may already be removed, while a later `Exact(0)` can leave
     /// a suffix pending and current input unencoded. An encoder error does not
-    /// provide general transactional rollback or complete progress: the encoder may already
-    /// have advanced, but units written by its failing call are not committed
-    /// to this adapter's pending output. Do not replay the original input
-    /// range unless the concrete encoder provides an explicit recovery
+    /// provide general transactional rollback or complete progress: the encoder
+    /// may already have advanced, but units written by its failing call are not
+    /// committed to this adapter's pending output. Do not replay the original
+    /// input range unless the concrete encoder provides an explicit recovery
     /// protocol. Previously committed pending units follow the wrapped output's
     /// recovery contract; reset starts a new logical stream and does not undo
     /// output already delivered.
@@ -613,11 +613,11 @@ where
     ///
     /// Returns capacity planning, output delivery, allocation, or mapped finish
     /// errors. Capacity preparation may hand off older output before finishing.
-    /// Call [`Self::flush_async`] after successful finalization to deliver final
-    /// units. Keeping finalization separate from delivery lets a caller record
-    /// the committed lifecycle before any later suspension point; after a
-    /// delivery error, inspect per-layer structured recovery and do not finish
-    /// again.
+    /// Call [`Self::flush_async`] after successful finalization to deliver
+    /// final units. Keeping finalization separate from delivery lets a caller
+    /// record the committed lifecycle before any later suspension point; after
+    /// a delivery error, inspect per-layer structured recovery and do not
+    /// finish again.
     ///
     /// # Panics
     ///
