@@ -8,6 +8,10 @@
 
 use core::cell::Cell;
 use core::convert::Infallible;
+use core::fmt::Display;
+use core::fmt::Formatter;
+use core::fmt::Result as FmtResult;
+use std::error::Error as StdError;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::io::Error;
@@ -19,6 +23,8 @@ use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use qubit_codec as codec;
 use qubit_codec::CapacityError;
@@ -2744,6 +2750,148 @@ fn test_buffered_encode_output_write_all_retries_interrupted_direct_write() {
 
     assert_eq!(b"abc", output.inner().received.as_slice());
     assert_eq!(2, output.inner().calls);
+}
+
+const SOURCE_CALL_LIMIT: usize = 256;
+
+#[derive(Debug)]
+struct SelfLoopWriteSource {
+    calls: Arc<AtomicUsize>,
+}
+
+impl Display for SelfLoopWriteSource {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("self-loop write source")
+    }
+}
+
+impl StdError for SelfLoopWriteSource {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(calls <= SOURCE_CALL_LIMIT, "source traversal must stay bounded");
+        Some(self)
+    }
+}
+
+#[derive(Debug)]
+struct FiniteWriteSource(Option<Box<dyn StdError + Send + Sync>>);
+
+impl Display for FiniteWriteSource {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+        formatter.write_str("finite write source chain")
+    }
+}
+
+impl StdError for FiniteWriteSource {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.0.as_deref().map(|source| source as &(dyn StdError + 'static))
+    }
+}
+
+fn interrupted_write_transfer(node_count: usize) -> qubit_io::TransferError {
+    let mut source: Option<Box<dyn StdError + Send + Sync>> = None;
+    for _ in 0..node_count {
+        source = Some(Box::new(FiniteWriteSource(source)));
+    }
+    qubit_io::TransferError::from_io(
+        Error::new(ErrorKind::Interrupted, source.expect("chain has at least one node")),
+        qubit_io::TransferProgress::Exact(0),
+    )
+}
+
+#[derive(Debug)]
+struct OneShotErrorByteOutput {
+    error: Option<qubit_io::TransferError>,
+    received: Vec<u8>,
+    calls: usize,
+}
+
+impl Output for OneShotErrorByteOutput {
+    type Item = u8;
+
+    unsafe fn write_unchecked(
+        &mut self,
+        input: &[u8],
+        index: usize,
+        count: usize,
+    ) -> qubit_io::TransferResult<usize> {
+        self.calls += 1;
+        if let Some(error) = self.error.take() {
+            return Err(error);
+        }
+        self.received.extend_from_slice(&input[index..index + count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> qubit_io::TransferResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn test_write_all_bounds_cyclic_interrupted_source_chain() {
+    let source_calls = Arc::new(AtomicUsize::new(0));
+    let transfer = qubit_io::TransferError::from_io(
+        Error::new(
+            ErrorKind::Interrupted,
+            SelfLoopWriteSource { calls: Arc::clone(&source_calls) },
+        ),
+        qubit_io::TransferProgress::Exact(0),
+    );
+    let inner = OneShotErrorByteOutput {
+        error: Some(transfer),
+        received: Vec::new(),
+        calls: 0,
+    };
+    let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
+
+    let error = Write::write_all(&mut output, b"x").expect_err("cyclic cause must not be retried");
+    assert_eq!(ErrorKind::Other, error.kind());
+    let transfer = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+        .expect("original structured transfer error should remain directly available");
+    assert!(matches!(
+        transfer,
+        qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+            if cause.kind() == ErrorKind::Interrupted
+    ));
+    let inner = output.inner();
+    assert_eq!(1, inner.calls);
+    assert!(inner.received.is_empty());
+    assert!(source_calls.load(Ordering::SeqCst) < SOURCE_CALL_LIMIT);
+}
+
+#[test]
+fn test_write_all_retries_exact_scan_boundary_and_rejects_one_more_node() {
+    for node_count in [64, 65] {
+        let inner = OneShotErrorByteOutput {
+            error: Some(interrupted_write_transfer(node_count)),
+            received: Vec::new(),
+            calls: 0,
+        };
+        let mut output = TranscodeEncodeOutput::with_capacity(inner, 1);
+        let result = Write::write_all(&mut output, b"x");
+        if node_count == 64 {
+            result.expect("a chain ending at the dependency budget is retryable");
+            assert_eq!(b"x", output.inner().received.as_slice());
+            assert_eq!(2, output.inner().calls);
+        } else {
+            let error = result.expect_err("a chain beyond the budget is conservatively rejected");
+            assert_eq!(ErrorKind::Other, error.kind());
+            let transfer = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<qubit_io::TransferError>())
+                .expect("original structured transfer error should remain directly available");
+            assert!(matches!(
+                transfer,
+                qubit_io::TransferError::Io { cause, progress: qubit_io::TransferProgress::Exact(0) }
+                    if cause.kind() == ErrorKind::Interrupted
+            ));
+            assert_eq!(1, output.inner().calls);
+            assert!(output.inner().received.is_empty());
+        }
+    }
 }
 
 #[test]
