@@ -847,6 +847,10 @@ where
     /// contiguous output range. It does not prove conversion is complete. Use
     /// [`Self::transcode_step`] and [`Self::transcode_eof_step`] when the stop
     /// reason and required capacity must remain observable.
+    /// A successful `SeekFrom::Current(0)` position query preserves the EOF
+    /// phase: after EOF has completed, querying the position and calling this
+    /// method again still returns zero without dispatching EOF. Call
+    /// [`Self::clear_eof_retry`] to explicitly reopen that window.
     ///
     /// # Errors
     ///

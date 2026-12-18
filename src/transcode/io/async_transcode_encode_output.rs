@@ -429,14 +429,17 @@ where
     /// Polls one cancellation-safe encoder operation.
     ///
     /// The adapter first validates the input range. A valid zero-count range
-    /// completes with zero progress without preparing capacity or delivering
-    /// old output. For nonzero input, capacity planning, allocation, or
-    /// delivery of older output may fail or return `Pending` before the encoder
+    /// completes as `Complete(0, 0)` without calling the encoder, preparing
+    /// capacity, or delivering old output. With nonzero input, capacity
+    /// planning, allocation, or delivery of older output may fail or return
+    /// `Pending` before the encoder
     /// runs. One outer poll can perform multiple ready underlying writes while
     /// delivering old output; delivery statistics accumulate confirmed units
     /// across those writes. Once the encoder runs, produced units are committed
     /// and the poll returns without another poll; its [`TranscodeProgress`]
-    /// describes that single encoding call. For example, one poll can deliver
+    /// describes that single encoding call. Advance a larger source range by
+    /// [`TranscodeProgress::read`] and call again. For example, one poll can
+    /// deliver
     /// `ab`, then fail a later write with `Exact(0)`, returning accumulated
     /// delivery `Exact(2)` while `cd` remains pending. In a different case, a
     /// poll after an earlier poll already confirmed `ab` can fail its first
@@ -462,9 +465,11 @@ where
     /// # Returns
     ///
     /// Returns `Pending` while making output space without consuming input, or
-    /// `Ready` with one validated encoder progress report or an error. Zero
-    /// input returns zero progress after range validation. For nonzero input,
-    /// preflight or old-output delivery can happen before encoding. A single
+    /// `Ready` with one validated encoder progress report or an error. A valid
+    /// zero-count range returns `Complete(0, 0)` after range validation. For
+    /// nonzero input, successful progress describes exactly one encoder call;
+    /// advance a larger range by `read()` and call again. Preflight or
+    /// old-output delivery can happen before encoding. A single
     /// poll may accumulate confirmed delivery over multiple underlying writes.
     /// If it delivers `ab` and a later write fails with `Exact(0)`, the error
     /// reports accumulated `Exact(2)` and `cd` remains pending. If an earlier
@@ -476,8 +481,8 @@ where
     /// Returns invalid input ranges, capacity planning, allocation, output
     /// delivery, contract, or mapped transcoder errors. Range validation and
     /// zero-count completion happen before output preparation; zero count
-    /// returns zero progress without handing off pending units. Preparation can
-    /// deliver old units or return `Pending` before the encoder sees current
+    /// returns `Complete(0, 0)` without handing off pending units. Preparation
+    /// can deliver old units or return `Pending` before the encoder sees current
     /// input. An error is scoped to the current poll, but its delivery progress
     /// can accumulate across multiple underlying writes in that poll. A
     /// prefix confirmed by an earlier poll may already be removed. For example,
@@ -591,6 +596,9 @@ where
     /// # Returns
     ///
     /// One validated progress report describing committed source consumption.
+    /// For nonzero input, successful progress describes exactly one encoder
+    /// invocation; advance a larger source range by `read()` and call again.
+    /// A zero-count call returns `Complete(0, 0)` without encoding or preflight.
     ///
     /// # Errors
     ///
