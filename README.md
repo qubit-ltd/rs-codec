@@ -239,7 +239,8 @@ single-value `read_decoded*` methods accept ordinary streaming decode success
 without probing EOF; only an incomplete decode followed by a refill that cannot
 reach the required width is retried with EOF semantics. A nonempty tail shorter
 than the codec minimum can be consumed before `UnexpectedEof`, so use these
-methods only when a temporary zero read or consumed short tail is acceptable.
+methods only when both a temporary zero read ending the current window and
+consuming a nonempty short tail are acceptable.
 Async callers dispatch EOF with `transcode_eof_step` after `EndOfInput`. A
 successful `SeekFrom::Current(0)` position query preserves the EOF phase; a
 query that returns an error reopens it after delegation returns, while other

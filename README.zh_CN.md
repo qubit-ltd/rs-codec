@@ -264,7 +264,7 @@ refill 结果，不会派发 EOF。调用方可再次探测，并且仅在确认
 `NeedInput` 后无法回填到请求宽度的情况。`fill_until` 仅在 unread 短于请求宽度时探测；之后显式
 读入的新数据可重开窗口。三个单值 `read_decoded*` 方法在普通流式解码成功时直接返回，不预探
 EOF；只有解码为 incomplete 且回填未达到请求宽度时才使用 EOF 语义重试。低于 codec 最小宽度的
-非空短尾可能先被消费再返回 `UnexpectedEof`，因此仅在可接受暂时零读或短尾消费时使用这些方法。
+非空短尾可能先被消费再返回 `UnexpectedEof`，因此只有同时可接受暂时零读结束当前窗口和消费非空短尾时，才使用这些方法。
 异步调用方收到 `EndOfInput` 后，通过 `transcode_eof_step` 派发 EOF。成功的
 `SeekFrom::Current(0)` 位置查询保留 EOF 阶段；查询返回错误后才重新打开阶段，其他 seek 请求则在委派前
 重新打开。`clear_eof_retry` 可显式重开窗口。
