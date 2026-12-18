@@ -293,10 +293,10 @@ where
     /// suffix of adapter-owned units. An `AtLeast` count is only a lower bound,
     /// not a replay boundary. If a custom wrapped output performs external
     /// effects and then unwinds, retained units may overlap a prefix already
-    /// delivered; after catching the unwind, audit those effects before deciding
-    /// whether replay is safe. `Indeterminate` must be audited even when its
-    /// buffer is empty. Pending delivery from an earlier call is separate from
-    /// progress on the current transcode call.
+    /// delivered; after catching the unwind, audit those effects before
+    /// deciding whether replay is safe. `Indeterminate` must be audited even
+    /// when its buffer is empty. Pending delivery from an earlier call is
+    /// separate from progress on the current transcode call.
     ///
     /// # Returns
     ///
@@ -481,11 +481,11 @@ where
     /// input. An error is scoped to the current poll, but its delivery progress
     /// can accumulate across multiple underlying writes in that poll. A
     /// prefix confirmed by an earlier poll may already be removed. For example,
-    /// if this poll first delivers `ab` and a later write fails with `Exact(0)`,
-    /// the error can report accumulated `Exact(2)` while `cd` remains pending.
-    /// If a previous poll already confirmed `ab`, this poll's first write can
-    /// fail with `Exact(0)`; `cd` remains pending and `x` is not encoded. An
-    /// encoder error does not
+    /// if this poll first delivers `ab` and a later write fails with
+    /// `Exact(0)`, the error can report accumulated `Exact(2)` while `cd`
+    /// remains pending. If a previous poll already confirmed `ab`, this poll's
+    /// first write can fail with `Exact(0)`; `cd` remains pending and `x` is
+    /// not encoded. An encoder error does not
     /// provide general transactional rollback or complete progress: the encoder
     /// may already have advanced, but units written by its failing call are not
     /// committed to this adapter's pending output. Do not replay the original
@@ -570,7 +570,8 @@ where
     /// Range validation precedes all work; a valid zero-count range, including
     /// one at the input end, completes with `Complete(0, 0)` without calling
     /// the encoder, preparing capacity, or delivering older output. For
-    /// nonzero input, one successful call corresponds to one encoder invocation.
+    /// nonzero input, one successful call corresponds to one encoder
+    /// invocation.
     ///
     /// # Type Parameters
     ///

@@ -6,12 +6,12 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
-use core::num::NonZeroUsize;
 use core::fmt::Display;
 use core::fmt::Formatter;
 use core::fmt::Result as FmtResult;
-use std::error::Error as StdError;
+use core::num::NonZeroUsize;
 use std::collections::VecDeque;
+use std::error::Error as StdError;
 use std::io::Cursor;
 use std::io::Error;
 use std::io::ErrorKind;
@@ -2219,7 +2219,9 @@ fn test_std_read_bounds_cyclic_interrupted_source_chain() {
     let error = qubit_io::TransferError::from_io(
         Error::new(
             ErrorKind::Interrupted,
-            SelfLoopSource { calls: Arc::clone(&source_calls) },
+            SelfLoopSource {
+                calls: Arc::clone(&source_calls),
+            },
         ),
         qubit_io::TransferProgress::Exact(0),
     );
@@ -2260,10 +2262,7 @@ fn test_std_read_retries_exact_scan_boundary_and_rejects_one_more_node() {
         let mut target = [0xA5; 1];
         let result = Read::read(&mut input, &mut target);
         if node_count == 64 {
-            assert_eq!(
-                1,
-                result.expect("a chain ending at the dependency budget is retryable")
-            );
+            assert_eq!(1, result.expect("a chain ending at the dependency budget is retryable"));
             assert_eq!([9], target);
             assert_eq!(2, input.into_parts().0.calls);
         } else {
@@ -2290,7 +2289,9 @@ fn test_std_read_reopens_completed_eof_for_uninspectable_source_chain() {
     let cyclic = qubit_io::TransferError::from_io(
         Error::new(
             ErrorKind::Interrupted,
-            SelfLoopSource { calls: Arc::clone(&source_calls) },
+            SelfLoopSource {
+                calls: Arc::clone(&source_calls),
+            },
         ),
         qubit_io::TransferProgress::Exact(0),
     );

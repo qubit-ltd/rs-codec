@@ -11,8 +11,8 @@ use core::convert::Infallible;
 use core::fmt::Display;
 use core::fmt::Formatter;
 use core::fmt::Result as FmtResult;
-use std::error::Error as StdError;
 use std::collections::VecDeque;
+use std::error::Error as StdError;
 use std::io::Cursor;
 use std::io::Error;
 use std::io::ErrorKind;
@@ -2809,12 +2809,7 @@ struct OneShotErrorByteOutput {
 impl Output for OneShotErrorByteOutput {
     type Item = u8;
 
-    unsafe fn write_unchecked(
-        &mut self,
-        input: &[u8],
-        index: usize,
-        count: usize,
-    ) -> qubit_io::TransferResult<usize> {
+    unsafe fn write_unchecked(&mut self, input: &[u8], index: usize, count: usize) -> qubit_io::TransferResult<usize> {
         self.calls += 1;
         if let Some(error) = self.error.take() {
             return Err(error);
@@ -2834,7 +2829,9 @@ fn test_write_all_bounds_cyclic_interrupted_source_chain() {
     let transfer = qubit_io::TransferError::from_io(
         Error::new(
             ErrorKind::Interrupted,
-            SelfLoopWriteSource { calls: Arc::clone(&source_calls) },
+            SelfLoopWriteSource {
+                calls: Arc::clone(&source_calls),
+            },
         ),
         qubit_io::TransferProgress::Exact(0),
     );
