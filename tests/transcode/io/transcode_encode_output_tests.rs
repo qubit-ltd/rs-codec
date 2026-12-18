@@ -2091,7 +2091,9 @@ fn test_finish_delegate_flush_error_retries_without_rewriting_trailer() {
     assert_eq!(1, output.inner().flush_calls);
     assert_eq!(1, encoder.finish_calls);
 
-    output.flush().expect("retry should flush without rewriting the trailer");
+    output
+        .flush()
+        .expect("retry should flush without rewriting the trailer");
 
     assert_eq!(&[0xeeee, 0xbeef, 0xdead], output.inner().units.as_slice());
     assert_eq!(1, output.inner().write_calls);
