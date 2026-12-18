@@ -288,25 +288,29 @@ where
     /// This method performs no asynchronous I/O. The returned buffer holds
     /// units that must be delivered before the logical stream can continue.
     ///
-    /// Recovery describes outcomes after wrapped I/O calls return normally
-    /// with valid progress. In that case, `Exact` confirms the written prefix
-    /// and `Pending` contains the deterministic undelivered suffix of
-    /// adapter-owned units. An `AtLeast` count is only a lower bound, not a
-    /// replay boundary. If an inner I/O panic is caught, retained units may
-    /// overlap a prefix already delivered, and `Pending` does not prove there
-    /// was no external effect. Audit external effects before deciding whether
-    /// replay is safe. `Indeterminate` must be audited even when its buffer is
-    /// empty. Pending delivery from an earlier call is separate from progress
-    /// on the current transcode call.
+    /// After normal completion with determinate delivery progress, `Exact`
+    /// confirms the written prefix and `Pending` contains the known-undelivered
+    /// suffix of adapter-owned units. An `AtLeast` count is only a lower bound,
+    /// not a replay boundary. If a custom wrapped output performs external
+    /// effects and then unwinds, retained units may overlap a prefix already
+    /// delivered; after catching the unwind, audit those effects before deciding
+    /// whether replay is safe. `Indeterminate` must be audited even when its
+    /// buffer is empty. Pending delivery from an earlier call is separate from
+    /// progress on the current transcode call.
     ///
     /// # Returns
     ///
     /// Returns the wrapped output and this layer's recovery state without
-    /// flushing. `Pending` contains units still owned by this layer; units
-    /// already handed to a downstream buffered output belong to that output.
-    /// Match [`BufferedOutputRecovery::Pending`] to handle definitely
-    /// undelivered units. [`BufferedOutputRecovery::Indeterminate`] requires
-    /// reconciling external effects before replaying retained units.
+    /// flushing. After normal completion with determinate delivery progress,
+    /// `Pending` contains units known to be undelivered and still owned by this
+    /// layer; units already handed to a downstream buffered output belong to
+    /// that output. If a custom wrapped output performs external effects and
+    /// then unwinds, catching the unwind does not make `Pending` proof that no
+    /// units were delivered. Reconcile those external effects before deciding
+    /// whether to replay retained units. Match
+    /// [`BufferedOutputRecovery::Pending`] and
+    /// [`BufferedOutputRecovery::Indeterminate`] according to that recovery
+    /// state.
     #[must_use = "the returned output and recovery state must be handled"]
     #[inline]
     pub fn into_parts(self) -> (O, BufferedOutputRecovery<O::Item>) {
@@ -433,11 +437,11 @@ where
     /// across those writes. Once the encoder runs, produced units are committed
     /// and the poll returns without another poll; its [`TranscodeProgress`]
     /// describes that single encoding call. For example, one poll can deliver
-    /// `ab` and then pend with `cd` retained; after wake, a later poll can get
-    /// `Exact(0)`, leaving `cd` pending and current input `x` unencoded. If the
-    /// same poll delivered `ab` before its later `Exact(0)`, its error may
-    /// include `ab` in the accumulated delivery count. An outer poll is not one
-    /// underlying write.
+    /// `ab`, then fail a later write with `Exact(0)`, returning accumulated
+    /// delivery `Exact(2)` while `cd` remains pending. In a different case, a
+    /// poll after an earlier poll already confirmed `ab` can fail its first
+    /// write with `Exact(0)`; `cd` remains pending and current input `x` is not
+    /// encoded. An outer poll is not one underlying write.
     ///
     /// # Type Parameters
     ///
@@ -461,8 +465,10 @@ where
     /// `Ready` with one validated encoder progress report or an error. Zero
     /// input returns zero progress after range validation. For nonzero input,
     /// preflight or old-output delivery can happen before encoding. A single
-    /// poll may accumulate confirmed delivery over multiple underlying writes;
-    /// if an earlier poll delivered `ab` and pended with `cd` retained, a later
+    /// poll may accumulate confirmed delivery over multiple underlying writes.
+    /// If it delivers `ab` and a later write fails with `Exact(0)`, the error
+    /// reports accumulated `Exact(2)` and `cd` remains pending. If an earlier
+    /// poll already confirmed `ab`, a new poll whose first write fails with
     /// `Exact(0)` leaves `cd` pending and input `x` unencoded.
     ///
     /// # Errors
@@ -474,11 +480,12 @@ where
     /// deliver old units or return `Pending` before the encoder sees current
     /// input. An error is scoped to the current poll, but its delivery progress
     /// can accumulate across multiple underlying writes in that poll. A
-    /// prefix confirmed by an earlier poll may already be removed. Thus, if an
-    /// earlier poll delivered `ab` before pending, a resumed poll that gets
-    /// `Exact(0)` can leave `cd` pending and current input `x` unencoded; if
-    /// `ab` was delivered in the same poll, the error's accumulated count can
-    /// include it. An encoder error does not
+    /// prefix confirmed by an earlier poll may already be removed. For example,
+    /// if this poll first delivers `ab` and a later write fails with `Exact(0)`,
+    /// the error can report accumulated `Exact(2)` while `cd` remains pending.
+    /// If a previous poll already confirmed `ab`, this poll's first write can
+    /// fail with `Exact(0)`; `cd` remains pending and `x` is not encoded. An
+    /// encoder error does not
     /// provide general transactional rollback or complete progress: the encoder
     /// may already have advanced, but units written by its failing call are not
     /// committed to this adapter's pending output. Do not replay the original
@@ -560,6 +567,10 @@ where
     /// call it again. Awaiting may poll while older pending units are being
     /// delivered; the encoder is not called until that delivery completes, and
     /// the returned progress describes only the single encoder invocation.
+    /// Range validation precedes all work; a valid zero-count range, including
+    /// one at the input end, completes with `Complete(0, 0)` without calling
+    /// the encoder, preparing capacity, or delivering older output. For
+    /// nonzero input, one successful call corresponds to one encoder invocation.
     ///
     /// # Type Parameters
     ///
@@ -588,10 +599,15 @@ where
     /// produced it; confirmed delivery from earlier polls may already have
     /// been removed. One poll can contain multiple underlying writes, so its
     /// delivery error may accumulate confirmed units across those writes. For
-    /// example, if an earlier poll delivered `ab` and pended with `cd` still
-    /// buffered, a resumed poll that encounters `Exact(0)` can leave `cd`
-    /// pending and `x` unencoded; the error only describes delivery in that
-    /// resumed poll, not a replay of the prior `ab`.
+    /// example, if this poll delivers `ab` and a later write fails with
+    /// `Exact(0)`, the error reports accumulated `Exact(2)` and `cd` remains
+    /// pending. If an earlier poll already confirmed `ab`, this poll's first
+    /// write can fail with `Exact(0)` while `cd` remains pending and `x` stays
+    /// unencoded. A valid zero-count range, including one at the input end,
+    /// completes as `Complete(0, 0)` after range validation without calling the
+    /// encoder, preparing capacity, or delivering old output. Each successful
+    /// nonzero call invokes the encoder once. The error describes its current
+    /// poll, not delivery confirmed by an earlier poll.
     pub async fn transcode_async<E, M, Value>(
         &mut self,
         encoder: &mut E,
