@@ -939,7 +939,13 @@ impl<O> TranscodeEncodeOutput<O>
 where
     O: SeekableByteOutput,
 {
-    /// Flushes pending bytes, then seeks the wrapped byte output.
+    /// Seeks the wrapped byte output in bytes.
+    ///
+    /// For `SeekFrom::Current(0)`, returns the logical position including
+    /// bytes pending in this layer and retains them in its buffer. Other seek
+    /// requests first deliver this layer's pending bytes, then seek the wrapped
+    /// output. Seeking does not flush the wrapped output; call [`Self::flush`]
+    /// explicitly when the downstream output must also be flushed.
     ///
     /// # Parameters
     ///
@@ -947,11 +953,13 @@ where
     ///
     /// # Returns
     ///
-    /// The new stream position reported by the wrapped output.
+    /// The resulting logical byte position.
     ///
     /// # Errors
     ///
-    /// Returns flush or seek errors from the wrapped output.
+    /// Returns errors from delivering pending bytes or seeking the wrapped
+    /// output. A `Current(0)` position-query error is returned without
+    /// delivering pending bytes.
     #[inline]
     pub fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.output.seek_to(position).map_err(seek_error_to_io)
@@ -1006,13 +1014,12 @@ where
     /// # Errors
     ///
     /// Propagates output errors and returns `WriteZero` if output stops
-    /// progressing. Progress for the current `input` is aggregated separately
-    /// from delivery of older pending units; an older-pending failure does not
-    /// mean any of this call's input was accepted.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the wrapped output reports more bytes than supplied.
+    /// progressing. If a direct write or delivery of older pending bytes
+    /// reports more bytes than requested, returns `InvalidData` and latches
+    /// recovery as indeterminate. Progress for the current `input` is
+    /// aggregated separately from delivery of older pending bytes; an
+    /// older-pending failure does not mean any of this call's input was
+    /// accepted.
     fn write_all(&mut self, input: &[u8]) -> Result<()> {
         if input.is_empty() {
             return Ok(());
@@ -1037,7 +1044,13 @@ impl<O> Seek for TranscodeEncodeOutput<O>
 where
     O: SeekableByteOutput,
 {
-    /// Flushes pending bytes, then seeks the wrapped byte output.
+    /// Seeks the wrapped byte output in bytes.
+    ///
+    /// For `SeekFrom::Current(0)`, returns the logical position including
+    /// bytes pending in this layer and retains them in its buffer. Other seek
+    /// requests first deliver this layer's pending bytes, then seek the wrapped
+    /// output. Seeking does not flush the wrapped output; call [`Self::flush`]
+    /// explicitly when the downstream output must also be flushed.
     ///
     /// # Parameters
     ///
@@ -1049,7 +1062,9 @@ where
     ///
     /// # Errors
     ///
-    /// Propagates flush or seek errors from the wrapped output.
+    /// Returns errors from delivering pending bytes or seeking the wrapped
+    /// output. A `Current(0)` position-query error is returned without
+    /// delivering pending bytes.
     #[inline]
     fn seek(&mut self, position: SeekFrom) -> Result<u64> {
         self.seek(position)
